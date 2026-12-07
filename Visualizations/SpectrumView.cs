@@ -14,15 +14,28 @@ public sealed class SpectrumView : Control
     private readonly double[] _window = new double[N], _levels = new double[Bands];
     private readonly IBrush[] _colors = new IBrush[Bands];
     private static readonly IBrush Background = Brush.Parse("#080D18");
+    public bool IsRadial { get; set; }
+    private readonly Pen[] _rays = new Pen[Bands], _glow = new Pen[Bands];
+    private readonly (double X, double Y, double Phase)[] _stars = new (double, double, double)[110];
+    private static readonly IBrush Star = Brush.Parse("#8BAAC8");
+    private static readonly Pen Orbit = new(Brush.Parse("#31456B"), 1);
+    private static readonly Pen Core = new(Brush.Parse("#67E8F9"), 2);
+    private double _angle, _bass;
     private static readonly Pen GridPen = new(Brush.Parse("#25364D"), 1);
 
     public SpectrumView()
     {
+        var random = new Random(61);
+        for (int i = 0; i < _stars.Length; i++)
+            _stars[i] = (random.NextDouble(), random.NextDouble(), random.NextDouble() * Math.PI * 2);
         for (int i = 0; i < N; i++) _window[i] = .5 - .5 * Math.Cos(2 * Math.PI * i / (N - 1));
         for (int i = 0; i < Bands; i++)
         {
             double t = i / (double)(Bands - 1);
-            _colors[i] = new SolidColorBrush(Color.FromRgb((byte)(50 + 130*t), (byte)(225 - 90*t), 255));
+            var color = Color.FromRgb((byte)(50 + 130*t), (byte)(225 - 90*t), 255);
+            _colors[i] = new SolidColorBrush(color);
+            _rays[i] = new Pen(_colors[i], 2.5);
+            _glow[i] = new Pen(new SolidColorBrush(Color.FromArgb(48, color.R, color.G, color.B)), 8);
         }
     }
 
@@ -57,6 +70,10 @@ public sealed class SpectrumView : Control
         }
         else
             Array.Clear(_levels);
+        double bass = 0;
+        for (int i = 0; i < 12; i++) bass += _levels[i] / 12;
+        _bass += (bass - _bass) * (bass > _bass ? .35 : .12);
+        if (IsRadial) _angle = (_angle + .012 + .025 * _bass) % (2 * Math.PI);
         InvalidateVisual();
     }
 
@@ -66,6 +83,11 @@ public sealed class SpectrumView : Control
         double w = Bounds.Width, h = Bounds.Height;
         if (w <= 0 || h <= 0) return;
         context.DrawRectangle(Background, null, new Rect(0, 0, w, h));
+        if (IsRadial)
+        {
+            RenderPulsar(context, w, h);
+            return;
+        }
         for (int i = 1; i < 7; i++)
             context.DrawLine(GridPen, new Point(0, h*i/7), new Point(w, h*i/7));
         double step = w / Bands, gap = Math.Min(3, step * .2);
@@ -74,6 +96,39 @@ public sealed class SpectrumView : Control
             double height = _levels[i] * h;
             if (height > 0)
                 context.DrawRectangle(_colors[i], null, new Rect(i*step + gap/2, h-height, step-gap, height));
+        }
+    }
+    private void RenderPulsar(DrawingContext context, double w, double h)
+    {
+        using var clip = context.PushClip(new Rect(0, 0, w, h));
+        var center = new Point(w / 2, h / 2);
+        double radius = Math.Min(w, h) * .23 * (1 + .18 * _bass);
+        for (int i = 0; i < _stars.Length; i++)
+        {
+            var star = _stars[i];
+            double x = (star.X + _angle / (2 * Math.PI)) % 1 * w;
+            double y = star.Y * h;
+            double size = .5 + 1.3 * _bass * (.5 + .5 * Math.Sin(_angle * 5 + star.Phase));
+            context.DrawEllipse(Star, null, new Point(x, y), size, size);
+        }
+        context.DrawEllipse(null, Orbit, center, radius * 1.12, radius * 1.12);
+        context.DrawEllipse(null, Orbit, center, radius * 1.68, radius * 1.68);
+        context.DrawEllipse(null, Core, center, radius * .85, radius * .85);
+        for (int i = 0; i < Bands * 2; i++)
+        {
+            int band = i < Bands ? i : Bands * 2 - 1 - i;
+            double theta = _angle + i * Math.PI / Bands;
+            double a = radius * 1.06;
+            double b = a + radius * (.06 + .76 * _levels[band]);
+            var p = new Point(center.X + Math.Cos(theta) * a, center.Y + Math.Sin(theta) * a);
+            var q = new Point(center.X + Math.Cos(theta) * b, center.Y + Math.Sin(theta) * b);
+            context.DrawLine(_glow[band], p, q);
+            context.DrawLine(_rays[band], p, q);
+            double particleRadius = b + radius * (.08 + .13 * _levels[band]);
+            if (_levels[band] > .08)
+                context.DrawEllipse(_colors[band], null,
+                    new Point(center.X + Math.Cos(theta) * particleRadius, center.Y + Math.Sin(theta) * particleRadius),
+                    1 + 2 * _levels[band], 1 + 2 * _levels[band]);
         }
     }
 }
