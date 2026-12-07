@@ -62,16 +62,23 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar" },
             SelectedIndex = 0,
             MinWidth = 170
         };
         var legend = new TextBlock { Text = "Cyan: L   Purple: R", VerticalAlignment = VerticalAlignment.Center };
         mode.SelectionChanged += (_, _) =>
         {
-            _waveform.IsVisible = mode.SelectedIndex != 1;
-            _spectrum.IsVisible = mode.SelectedIndex == 1;
-            legend.Text = _spectrum.IsVisible ? "20 Hz — 20 kHz (or Nyquist)" : "Cyan: L   Purple: R";
+            _waveform.IsVisible = mode.SelectedIndex == 0;
+            _spectrum.IsVisible = mode.SelectedIndex is 1 or 2;
+            _spectrum.IsRadial = mode.SelectedIndex == 2;
+            _spectrum.InvalidateVisual();
+            legend.Text = mode.SelectedIndex switch
+            {
+                1 => "20 Hz — 20 kHz (or Nyquist)",
+                2 => "Pulsar — radial spectrum",
+                _ => "Cyan: L   Purple: R"
+            };
         };
         var header = new StackPanel
         {
