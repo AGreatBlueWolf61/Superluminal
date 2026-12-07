@@ -320,30 +320,6 @@ public sealed class TransmutationView : OpenGlControlBase
             return mix(uWave[i / 4][i % 4], uWave[j / 4][j % 4], fract(index));
         }
 
-        // Smooth sweeping orbits with different phases, radii and turning points.
-        vec2 trajectory(float t, float k, float aspect, float style) {
-            float a = t * (.85 + .13 * k) + k * 2.17;
-            return vec2(aspect * (.34 * sin(a) + .08 * sin(t * .37 + k * 3.1)),
-                        .36 * cos(a * .78 + k * .91) + .07 * sin(a * 1.9 + style));
-        }
-
-        // Shaded discs and rounded polygonal medallions, with crisp contrasting rims.
-        vec3 stamp(vec3 paper, vec2 p, vec2 center, float radius, float roundness,
-                   float turn, vec3 color, float opacity, float aa) {
-            vec2 delta = p - center;
-            if (max(abs(delta.x), abs(delta.y)) > radius * 1.25 + aa) return paper;
-            vec2 v = rotate(delta / radius, turn);
-            float circular = length(v);
-            float hexagonal = max(abs(v.x) * .866025 + abs(v.y) * .5, abs(v.y));
-            float d = mix(circular, hexagonal, roundness);
-            float coverage = (1. - smoothstep(1. - aa / radius, 1. + aa / radius, d)) * opacity;
-            float inner = 1. - smoothstep(.86, .94, d);
-            float shade = clamp(1.03 - circular * .34 + v.y * .14 - v.x * .12, .4, 1.);
-            vec3 interior = color * shade + vec3(.035);
-            vec3 rim = mix(color * .23, vec3(.16, .055, .10), .45);
-            return mix(paper, mix(rim, interior, inner), coverage);
-        }
-
         void main() {
             vec2 uv = gl_FragCoord.xy / uResolution;
             float aspect = uResolution.x / uResolution.y;
@@ -390,27 +366,6 @@ public sealed class TransmutationView : OpenGlControlBase
                 }
             }
 
-            // Discrete motion echoes, oldest first. The newest body is solid and
-            // outlined; older stamps gradually shrink and fade along the orbit.
-            // Keeping the echoes geometric is intentional: no bloom or smearing.
-            for (int i = 0; i < 2; i++) {
-                float k = float(i);
-                vec3 pigment = mix(wheel(hue + .08 + k * .247), vec3(.72), .095);
-                float radius = (.027 + .007 * k) * (1. + .18 * bass + .12 * beat);
-                float rounded = clamp(.07 + .50 * uScene.y + .20 * uScene.w * k, 0., .78);
-                // Let the traces take center stage in some scenes. The accent
-                // bodies fade in and out smoothly rather than dominating every frame.
-                float prominence = .24 + .66 * (i == 0 ? uScene.x + uScene.y : uScene.z + uScene.w);
-                for (int j = 9; j >= 0; j--) {
-                    float age = float(j) / 9.;
-                    float stepTime = (.095 + .045 * mid) * float(j);
-                    vec2 c = trajectory(t - stepTime, k, aspect, uStyle.x);
-                    float size = radius * (1. - .46 * age);
-                    float opacity = prominence * mix(.035, .87, pow(1. - age, 1.55));
-                    color = stamp(color, p, c, size, rounded,
-                                  (t - stepTime) * .24 + k, pigment, opacity, aa);
-                }
-            }
             fragColor = vec4(clamp(color, 0., 1.), 1.);
         }
         """;
