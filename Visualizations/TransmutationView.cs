@@ -393,17 +393,20 @@ public sealed class TransmutationView : OpenGlControlBase
             // Discrete motion echoes, oldest first. The newest body is solid and
             // outlined; older stamps gradually shrink and fade along the orbit.
             // Keeping the echoes geometric is intentional: no bloom or smearing.
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 2; i++) {
                 float k = float(i);
                 vec3 pigment = mix(wheel(hue + .08 + k * .247), vec3(.72), .095);
-                float radius = (.047 + .012 * k) * (1. + .22 * bass + .16 * beat);
+                float radius = (.027 + .007 * k) * (1. + .18 * bass + .12 * beat);
                 float rounded = clamp(.07 + .50 * uScene.y + .20 * uScene.w * k, 0., .78);
-                for (int j = 15; j >= 0; j--) {
-                    float age = float(j) / 15.;
+                // Let the traces take center stage in some scenes. The accent
+                // bodies fade in and out smoothly rather than dominating every frame.
+                float prominence = .24 + .66 * (i == 0 ? uScene.x + uScene.y : uScene.z + uScene.w);
+                for (int j = 9; j >= 0; j--) {
+                    float age = float(j) / 9.;
                     float stepTime = (.095 + .045 * mid) * float(j);
                     vec2 c = trajectory(t - stepTime, k, aspect, uStyle.x);
-                    float size = radius * (1. - .36 * age);
-                    float opacity = mix(.20, .96, pow(1. - age, .7));
+                    float size = radius * (1. - .46 * age);
+                    float opacity = prominence * mix(.035, .87, pow(1. - age, 1.55));
                     color = stamp(color, p, c, size, rounded,
                                   (t - stepTime) * .24 + k, pigment, opacity, aa);
                 }
