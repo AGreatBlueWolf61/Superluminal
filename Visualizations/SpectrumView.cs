@@ -56,6 +56,18 @@ public sealed class SpectrumView : Control
         }
     }
 
+    public (double Bass, double Mid, double Treble) GetEnergy()
+    {
+        double bass = 0, mid = 0, treble = 0;
+        for (int i = 0; i < Bands; i++)
+        {
+            if (i < 12) bass += _levels[i] / 12;
+            else if (i < 32) mid += _levels[i] / 20;
+            else treble += _levels[i] / 16;
+        }
+        return (bass, mid, treble);
+    }
+
     public void SetSamples(float[] left, float[] right, int sampleRate, double gain)
     {
         if (sampleRate > 0)
