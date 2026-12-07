@@ -16,6 +16,8 @@ public sealed class SpectrumView : Control
     private static readonly IBrush Background = Brush.Parse("#080D18");
     public bool IsRadial { get; set; }
     public bool IsHorizon { get; set; }
+    public bool IsNebula { get; set; }
+    private readonly NebulaScene _nebula = new();
     private const int Depth = 32;
     private readonly double[][] _history = new double[Depth][];
     private readonly Pen[] _terrainPens = new Pen[Depth];
@@ -99,6 +101,7 @@ public sealed class SpectrumView : Control
             foreach (var row in _history) Array.Clear(row);
             _historyHead = 0;
         }
+        if (IsNebula) _nebula.Update(_levels);
         InvalidateVisual();
     }
 
@@ -108,6 +111,11 @@ public sealed class SpectrumView : Control
         double w = Bounds.Width, h = Bounds.Height;
         if (w <= 0 || h <= 0) return;
         context.DrawRectangle(Background, null, new Rect(0, 0, w, h));
+        if (IsNebula)
+        {
+            _nebula.Render(context, w, h, _levels);
+            return;
+        }
         if (IsHorizon)
         {
             RenderHorizon(context, w, h);
