@@ -20,18 +20,23 @@ dotnet run
 
 Node 24+ must be installed, and the npm command is required for Alchemy Studio. Goom and the native modes do not require the npm dependency. The compiler package is Apache-2.0; its notices are included in its installed package. The reference source and MIT/LGPL notices remain in the pinned submodule.
 
+## Original legacy gallery
+
+Eleven new native C# renderers use the shared MIT-adapted GPU presentation layer, independent FFT analysis, and original geometry, artwork and palettes. They are not ports of the original visual effects. No new external dependencies are required. TwistedPixel remains removed.
+
 ## Coverage of the requested fidelity table
 
 | Reference family | Superluminal status |
 | --- | --- |
 | Alchemy, WMP 9–12 | Alchemy Studio uses the actual upstream scheduler with original Superluminal effects; exact Microsoft presets reference-only. Transmutation also available. |
-| Bars and Waves, WMP 7–12 | Original stereo waveform and frequency spectrum; version-specific presets reference-only |
-| Battery, WMP 8–12 | Reference-only; original feedback modes available |
-| Ambience | Reference-only |
-| Plenoptic | Reference-only |
-| Spikes | Reference-only |
-| Particle | Original alternative: Nebula; exact presets reference-only |
-| Musical Colors | Reference-only |
+| 3D Alchemy | 3D Alchemy Studio — Torus Sculpture (original); exact presets reference-only |
+| Bars and Waves, WMP 7–12 | Bars and Waves Studio — Stereo Matrix (original), plus existing stereo waveform and frequency spectrum; exact presets reference-only |
+| Battery, WMP 8–12 | Battery Studio — Ion Weave (original); exact presets reference-only |
+| Ambience | Ambience Studio — Liquid Light (original); exact presets reference-only |
+| Plenoptic | Plenoptic Studio — Optical Field (original); exact presets reference-only |
+| Spikes | Spikes Studio — Solar Crown (original); exact presets reference-only |
+| Particle | Particle Studio — Stardust (original), plus Nebula; exact presets reference-only |
+| Musical Colors | Musical Colors Studio — Chromatic Mosaic (original); exact presets reference-only |
 | Blazing Colors | Reference-only |
 | Color Cubes | Reference-only |
 | Pulsing Colors | Reference-only |
@@ -54,9 +59,9 @@ Node 24+ must be installed, and the npm command is required for Alchemy Studio. 
 | Windows Media Player 10 / Energy Bliss | Reference-only |
 | TwistedPixel | Reference-only; removed from the selectable collection |
 | 3D Spectrum Analyzer | Reference-only |
-| Bubbles | Reference-only |
-| Ribbons | Reference-only |
-| Gigertron 3D | Reference-only |
+| Bubbles | Bubbles Studio — Rising Glass (original); exact presets reference-only |
+| Ribbons | Ribbons Studio — Helix Silk (original); exact presets reference-only |
+| Gigertron 3D | Gigertron Studio — Neon City (original); exact presets reference-only |
 | Shacojin | Reference-only |
 | WMP 7–12 spectrum analyzer | Reference-only; Superluminal uses its own audio analysis |
 
