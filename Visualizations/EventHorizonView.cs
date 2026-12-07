@@ -88,7 +88,7 @@ public sealed class EventHorizonView : OpenGlControlBase
             long now = Environment.TickCount64;
             double dt = _last == 0 ? 0 : Math.Clamp((now - _last) / 1000.0, 0, .1);
             _last = now;
-            _time = (_time + dt * (.65 + 2.7 * _bass)) % 4096;
+            _time = (_time + dt * (.35 + 1.65 * _bass)) % 4096;
             api.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
             api.Viewport(0, 0, w, h);
             api.Disable(EnableCap.DepthTest);
@@ -141,20 +141,69 @@ public sealed class EventHorizonView : OpenGlControlBase
         uniform float uTime;
         uniform vec3 uAudio;
         out vec4 fragColor;
+
+        vec3 palette(float t) {
+            return 0.52 + 0.48 * cos(6.28318 * (t + vec3(0.02, 0.30, 0.62)));
+        }
+
+        float filament(float phase, float width) {
+            float d = abs(sin(phase));
+            float aa = min(0.12, fwidth(phase) * 0.55);
+            return 0.95 * (1.0 - smoothstep(width, width + aa + 0.025, d))
+                 + 0.28 * exp(-d * 5.0);
+        }
+
         void main() {
             vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-            float r = max(length(p), 0.018);
+            float t = uTime;
+            float bass = uAudio.x, mid = uAudio.y, treble = uAudio.z;
+            p -= 0.075 * vec2(sin(t * 0.41), cos(t * 0.33));
+            float r = max(length(p), 0.008);
             float a = atan(p.y, p.x);
-            float z = 1.0 / r;
-            float twist = a + z * 0.42 + uTime * 0.25;
-            float wave = sin(twist * 6.0 + sin(z * 1.5 - uTime) * (0.5 + uAudio.y * 1.8));
-            float rings = abs(sin(z * 2.2 - uTime * 3.0 + wave * (0.7 + uAudio.x)));
-            float spokes = abs(sin(twist * 5.0));
-            float glow = exp(-rings * 12.0) + 0.45 * exp(-spokes * 9.0);
-            vec3 palette = 0.55 + 0.45 * cos(vec3(0.0, 2.0, 4.0) + z * 0.65 + a + uTime * 0.35);
-            float fade = smoothstep(0.02, 0.17, r) * (1.0 - smoothstep(1.0, 2.3, r));
-            vec3 color = vec3(0.012, 0.018, 0.045) + palette * glow * fade * (0.65 + uAudio.x * 0.7 + uAudio.z * 0.4);
-            fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+            float depth = log(1.0 + 2.8 / r);
+            float twist = a + depth * 1.1 + t * 0.16;
+            float warp = sin(a * 5.0 + depth * 3.6 - t * 0.62)
+                       + 0.45 * sin(a * 9.0 - depth * 5.2 + t * 0.37);
+            float pulse = 0.35 + bass * 0.8;
+            float ringPhase = depth * 12.0 - t * 2.8 + warp * pulse;
+            vec3 c = vec3(0.008, 0.012, 0.035);
+
+            // Interwoven layers of light, each drifting at a distinct rate.
+            for (int i = 0; i < 6; ++i) {
+                float k = float(i);
+                float phase = twist * (3.0 + k) + sin(depth * (3.0 + k * 0.71)
+                              - t * (0.55 + 0.08 * k)) * (1.1 + mid * 1.7)
+                              + 0.5 * sin(a * 7.0 + t * 0.4 + k);
+                float ribbon = filament(phase + k * 0.71, 0.025 + treble * 0.025);
+                float ring = filament(ringPhase + 0.37 * k + sin(phase) * 0.8, 0.025);
+                vec3 hue = palette(depth * 0.19 + a / 6.28318 + k * 0.13 + t * 0.035);
+                c += hue * (ribbon * 0.30 + ring * 0.16) * (0.75 + bass * 0.65);
+            }
+
+            // Fine caustic web, independent of the central tunnel.
+            vec2 q = p;
+            for (int i = 0; i < 3; ++i) {
+                float k = float(i) + 1.0;
+                q += 0.19 * vec2(sin(q.y * 3.0 * k + t * 0.35),
+                                  cos(q.x * 3.0 * k - t * 0.29));
+                float field = sin(q.x * (5.0 + k * 2.0) + sin(q.y * 6.0 + t * 0.4))
+                            + cos(q.y * (6.0 + k) - sin(q.x * 4.0 - t * 0.3));
+                float strand = exp(-abs(field) * (13.0 - 4.0 * mid));
+                c += palette(k * 0.22 + length(q) * 0.35 + t * 0.025)
+                     * strand * (0.13 + 0.22 * treble);
+            }
+
+            float petals = filament(a * 7.0 + depth * 4.0 + t * 0.8, 0.035)
+                         * exp(-abs(r - (0.18 + bass * 0.08)) * 8.0);
+            c += palette(a / 6.28318 + t * 0.09) * petals * 0.65;
+            float core = exp(-r * (13.0 - bass * 3.0));
+            c += vec3(0.55, 0.78, 1.0) * core * (0.9 + bass * 1.3);
+            float spark = pow(max(0.0, sin(a * 19.0 + depth * 17.0 - t * 4.0)
+                                      * cos(depth * 9.0 + a * 11.0)), 12.0);
+            c += palette(depth * 0.4 + t * 0.05) * spark * (0.2 + treble * 0.7);
+            c *= 0.7 + 0.3 * exp(-r * 0.25);
+            c = 1.0 - exp(-c * 1.45);
+            fragColor = vec4(c, 1.0);
         }
         """;
 }
