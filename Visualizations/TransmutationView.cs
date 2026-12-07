@@ -20,7 +20,7 @@ public sealed class TransmutationView : OpenGlControlBase
     private readonly int[] _waveUniforms = new int[16];
     private readonly float[] _wave = new float[64];
     private readonly Random _random = new();
-    private Vector4 _scene = new(.65f, .12f, .15f, .08f);
+    private Vector4 _scene = new(.94f, .02f, .02f, .02f);
     private Vector4 _sceneFrom, _sceneTo;
     private Vector4 _style = new(.4f, .35f, .5f, 0);
     private Vector4 _styleFrom, _styleTo;
@@ -65,8 +65,8 @@ public sealed class TransmutationView : OpenGlControlBase
             float total = 0;
             for (int i = 0; i < 4; i++)
             {
-                weights[i] = i == motif ? .7f + .4f * _random.NextSingle()
-                                       : .02f + .25f * _random.NextSingle();
+                weights[i] = i == motif ? .90f + .35f * _random.NextSingle()
+                                       : .005f + .045f * _random.NextSingle();
                 total += weights[i];
             }
             _sceneTo = new Vector4(weights[0], weights[1], weights[2], weights[3]) / total;
@@ -74,10 +74,10 @@ public sealed class TransmutationView : OpenGlControlBase
                 _random.NextSingle() * 2 - 1, .25f + .75f * _random.NextSingle(),
                 _style.W + (_random.NextSingle() - .5f) * .8f);
             _sceneAge = 0;
-            _sceneDuration = 13 + _random.NextDouble() * 23;
+            _sceneDuration = 10 + _random.NextDouble() * 18;
         }
         _sceneAge += dt;
-        float x = (float)Math.Clamp(_sceneAge / 5.0, 0, 1);
+        float x = (float)Math.Clamp(_sceneAge / 3.5, 0, 1);
         x = x * x * (3 - 2 * x);
         _scene = Vector4.Lerp(_sceneFrom, _sceneTo, x);
         _style = Vector4.Lerp(_styleFrom, _styleTo, x);
@@ -298,9 +298,7 @@ public sealed class TransmutationView : OpenGlControlBase
 
     private const string FragmentSource = """
         uniform vec2 uResolution;
-        uniform float uTime;
-        uniform float uDelta;
-        uniform float uPulse;
+        uniform float uTime, uDelta, uPulse;
         uniform vec3 uAudio;
         uniform vec4 uScene, uStyle;
         uniform vec4 uWave[16];
@@ -308,156 +306,141 @@ public sealed class TransmutationView : OpenGlControlBase
         out vec4 fragColor;
 
         const float TAU = 6.2831853;
-
         vec2 rotate(vec2 p, float a) {
             float c = cos(a), s = sin(a);
             return mat2(c, -s, s, c) * p;
         }
-
         vec3 palette(float h) {
-            vec3 c = 0.5 + 0.5 * cos(TAU * (h + vec3(0.0, 0.32, 0.67)));
-            return pow(c, vec3(1.65));
+            vec3 c = .5 + .5 * cos(TAU * (h + vec3(0., .33, .67)));
+            return pow(c, vec3(1.4));
         }
-
-        float ribbon(float x, float width) {
-            float d = abs(x);
-            return exp(-d / width) + 0.13 * exp(-d / (width * 4.5));
-        }
-
-        // A slowly drifting, localized vortex velocity rather than a global spin.
-        vec2 vortex(vec2 p, vec2 center, float strength) {
-            vec2 d = p - center;
-            return vec2(-d.y, d.x) * strength / (0.09 + dot(d, d));
-        }
-
         float waveform(float x) {
-            float index = clamp(x, 0.0, 1.0) * 63.0;
+            float index = clamp(x, 0., 1.) * 63.;
             int i = int(index), j = min(i + 1, 63);
             return mix(uWave[i / 4][i % 4], uWave[j / 4][j % 4], fract(index));
+        }
+        // Signed distance to regular polygons; roundness varies continuously.
+        float polygon(vec2 p, float sides, float radius) {
+            float a = atan(p.y, p.x);
+            float sector = TAU / sides;
+            return length(p) * cos(floor(.5 + a / sector) * sector - a) - radius;
+        }
+        float filled(float d, float aa) {
+            return 1. - smoothstep(-aa, aa, d);
+        }
+        float stroke(float d, float w) {
+            return 1. - smoothstep(w * .3, w, abs(d));
+        }
+        float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
 
         void main() {
             vec2 uv = gl_FragCoord.xy / uResolution;
             float aspect = uResolution.x / uResolution.y;
-            vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-            float t = uTime;
-            float bass = uAudio.x, mid = uAudio.y, high = uAudio.z;
-            float dt = uDelta * 60.0;
-            float beat = uPulse;
-            vec2 centerDrift = vec2(sin(t * .17), cos(t * .13)) * (.08 + .14 * uStyle.z);
-            vec2 local = p - centerDrift;
+            vec2 p = (uv - .5) * vec2(aspect, 1.);
+            float t = uTime, dt = uDelta * 60.;
+            float bass = uAudio.x, mid = uAudio.y, high = uAudio.z, beat = uPulse;
+            float energy = clamp(bass * .56 + mid * .30 + high * .14, 0., 1.);
+            float aa = 1.5 / uResolution.y;
+            float hue = t * .027 + uStyle.w;
+            vec2 center = vec2(.16 * sin(t * .17), .11 * cos(t * .13));
+            vec2 local = p - center;
             float r = length(local);
-            float a = atan(local.y, local.x);
-            vec4 weights = uScene;
-            float energy = clamp(bass * .56 + mid * .30 + high * .14, 0.0, 1.0);
+            float angle = atan(local.y, local.x);
+            vec4 weights = uScene * uScene;
+            weights /= max(dot(weights, vec4(1.)), .001);
 
-            vec2 velocity = vec2(0.0);
-            for (int i = 0; i < 3; ++i) {
+            // Coherent canvas transform. Mostly zoom, rotation and affine shear,
+            // with only a small amount of localized distortion.
+            vec2 q = rotate(local, dt * (.006 * uStyle.x + .005 * beat));
+            q *= exp(-dt * (.003 * uStyle.y + .005 * bass + .012 * beat));
+            q.x += q.y * dt * .006 * uStyle.x;
+            q.y += dt * .0015 * mid * sin(q.x * 5. + t * .32);
+            q += center + dt * .0015 * vec2(cos(t * .23), sin(t * .19));
+            vec2 prevUv = q / vec2(aspect, 1.) + .5;
+            vec2 texel = 1. / uResolution;
+            vec3 history = texture(uPrevious, prevUv).rgb;
+            vec3 blur = .25 * (texture(uPrevious, prevUv + vec2(texel.x, 0.)).rgb
+                            + texture(uPrevious, prevUv - vec2(texel.x, 0.)).rgb
+                            + texture(uPrevious, prevUv + vec2(0., texel.y)).rgb
+                            + texture(uPrevious, prevUv - vec2(0., texel.y)).rgb);
+            float edge = smoothstep(-.015, .015, min(min(prevUv.x, prevUv.y),
+                         min(1. - prevUv.x, 1. - prevUv.y)));
+            history = mix(history, blur, min(.12, dt * .055));
+            history = max(vec3(0.), history * pow(.962, dt) - .003 * dt) * edge;
+
+            vec3 ink = vec3(0.);
+            // Scene A: solid translucent faceted bodies, with broad internal shading.
+            vec3 bodies = vec3(0.);
+            for (int i = 0; i < 4; i++) {
                 float k = float(i);
-                vec2 center = vec2(0.34 * sin(t * 0.19 + k * 2.1),
-                                   0.26 * cos(t * 0.23 + k * 2.3));
-                velocity += vortex(p, center, 0.0043 * sin(t * 0.21 + k * 2.4 + uStyle.x * 2.0));
+                float theta = t * (.19 + .025 * k) + k * TAU / 4.;
+                vec2 c = vec2(cos(theta) * .34 * max(aspect * .65, 1.),
+                              sin(theta) * .25);
+                vec2 v = rotate(local - c, theta * .7);
+                float rad = (.075 + .025 * k) * (1. + .27 * bass + .24 * beat);
+                float d = polygon(v, 5. + mod(k, 3.), rad);
+                d = mix(d, length(v) - rad, .20 + .22 * uStyle.z);
+                float shade = clamp(.42 + .45 * (1. - length(v) / rad) + v.y * 1.7, .15, 1.);
+                vec3 col = palette(hue + k * .16 + .14);
+                bodies += col * (filled(d, aa) * shade * .125 + stroke(d, aa * 1.8) * .04);
             }
-            vec2 q = p + velocity * dt * (0.45 + 1.8 * bass + 1.9 * mid + beat);
-            q -= centerDrift;
-            q = rotate(q, dt * (0.007 * uStyle.x + 0.016 * sin(r * 8.0 - t * 0.7)
-                      + beat * 0.019 * uStyle.x));
-            q *= exp(-dt * (0.005 * uStyle.y + 0.007 * bass + 0.018 * beat));
-            q += centerDrift;
-            q += dt * (0.0008 + 0.0055 * mid) * uStyle.z *
-                vec2(sin(q.y * 12.0 + t * 0.73 + sin(q.x * 5.0)),
-                     cos(q.x * 10.0 - t * 0.51 + cos(q.y * 7.0)));
-            vec2 sampleUv = q / vec2(aspect, 1.0) + 0.5;
+            ink += bodies * weights.x;
 
-            // Sample the preceding frame with subtle chromatic separation.
-            vec2 offset = vec2(cos(t * 0.6), sin(t * 0.6)) * (0.0004 + high * 0.0012);
-            vec3 history = vec3(texture(uPrevious, clamp(sampleUv + offset, 0.0, 1.0)).r,
-                                texture(uPrevious, clamp(sampleUv, 0.0, 1.0)).g,
-                                texture(uPrevious, clamp(sampleUv - offset, 0.0, 1.0)).b);
-            // Diffuse bright history over neighboring pixels while retaining sharp new ink.
-            vec2 texel = vec2(1.0) / uResolution;
-            vec3 halo = .25 * (texture(uPrevious, sampleUv + vec2(2.5 * texel.x, 0)).rgb
-                            + texture(uPrevious, sampleUv - vec2(2.5 * texel.x, 0)).rgb
-                            + texture(uPrevious, sampleUv + vec2(0, 2.5 * texel.y)).rgb
-                            + texture(uPrevious, sampleUv - vec2(0, 2.5 * texel.y)).rgb);
-            float edge = smoothstep(-0.025, 0.008, min(min(sampleUv.x, sampleUv.y),
-                         min(1.0 - sampleUv.x, 1.0 - sampleUv.y)));
-            history = mix(history, halo, min(.23, dt * (.065 + .07 * beat)));
-            history = max(vec3(0.0), mix(history, history.gbr, min(0.04, dt * 0.003))
-                       * pow(0.982 - 0.007 * beat, dt) - 0.0045 * dt) * edge;
+            // Scene B: an angular, continuously moving mosaic with broad colored facets.
+            vec2 tile = rotate(local, t * .065 + .55 * uStyle.x) * (4.5 + 1.5 * uStyle.z);
+            tile += vec2(t * .17, t * -.11);
+            vec2 id = floor(tile);
+            vec2 f = fract(tile) - .5;
+            float h = hash(id);
+            float d = abs(f.x) + abs(f.y) - (.31 + .08 * bass + .055 * beat);
+            float tileFill = filled(d, aa * 5.);
+            float facet = f.x + f.y > 0. ? .74 : .34;
+            float mask = smoothstep(.14, .27, h);
+            vec3 tileCol = palette(hue + h * .62 + .12);
+            ink += weights.y * mask * tileCol * (tileFill * facet * .115 + stroke(d, .018) * .05);
 
-            vec3 ink = vec3(0.0);
-            float hue = t * 0.029 + uStyle.w;
-            float width = 0.021 + 0.024 * bass + 0.012 * beat;
+            // Scene C: angular perspective rings and alternating colored tunnel panels.
+            vec2 z = rotate(local, t * .09);
+            float zangle = atan(z.y, z.x);
+            float zrad = max(polygon(z, 6., 0.), .018);
+            float depth = log(zrad) * 4.8 - t * (.7 + .23 * uStyle.y);
+            float ringId = floor(depth);
+            float band = fract(depth);
+            float sector = floor((zangle + 3.14159265) * 6. / TAU);
+            float panel = smoothstep(.08, .22, band) * (1. - smoothstep(.76, .89, band));
+            float rib = stroke(band - .12, .045);
+            float segment = mod(ringId + sector, 2.);
+            vec3 tunnelCol = palette(hue + ringId * .075 + sector * .14);
+            float tunnelMask = smoothstep(.035, .12, zrad);
+            ink += weights.z * tunnelMask * tunnelCol * (panel * (.036 + segment * .065) + rib * .075);
 
-            // Motif 1: folded silk ribbons flowing from wandering sources.
-            for (int i = 0; i < 4; ++i) {
-                float k = float(i);
-                vec2 v = rotate(p, k * 1.57 + t * 0.09);
-                v -= vec2(0.21 * sin(t * 0.27 + k), 0.16 * cos(t * 0.31 + k));
-                float field = sin(v.x * (7.0 + 2.0 * sin(t * 0.14)) + sin(v.y * 8.0 + t))
-                            + cos(v.y * (7.0 + mid * 3.0) - sin(v.x * 6.0 - t * 0.8));
-                float envelope = exp(-dot(v, v) * 2.0);
-                ink += palette(hue + k * 0.19 + length(v) * 0.4)
-                     * ribbon(field, width) * envelope * weights.x * 0.13;
-            }
+            // Scene D: interlocking radial crystalline wedges and polygon outlines.
+            float segmentAngle = TAU / 9.;
+            float folded = mod(angle + t * .12 + segmentAngle * .5, segmentAngle) - segmentAngle * .5;
+            vec2 v = vec2(r * cos(folded), r * sin(folded));
+            float sound = waveform(clamp(r * 1.8, 0., 1.));
+            float petal = polygon(rotate(v - vec2(.27 + .035 * beat, 0.), .28), 4.,
+                                  .095 + .02 * mid + .012 * sound);
+            float inner = polygon(v - vec2(.10, 0.), 3., .04 + .018 * bass);
+            float outer = polygon(v - vec2(.47, 0.), 4., .075);
+            vec3 crystal = palette(hue + floor((angle + 3.14159265) / segmentAngle) * .075);
+            ink += weights.w * (crystal * (filled(petal, aa) * .13 + stroke(petal, aa * 2.) * .055)
+                  + palette(hue + .34) * filled(inner, aa) * .09
+                  + palette(hue + .61) * stroke(outer, aa * 2.2) * .10);
 
-            // Motif 2: an asymmetrical, breathing lace of nested loops.
-            float lobes = sin(a * 5.0 + t * 0.47) * 0.055
-                        + sin(a * 3.0 - t * 0.31) * 0.045;
-            float loopPhase = (r - lobes - 0.035 * beat) * 37.0 - t * 1.6;
-            float lace = ribbon(sin(loopPhase + 0.62 * sin(a * 7.0 + t)), width);
-            float web = ribbon(sin(a * 6.0 + r * 12.0 - t * 0.7), width);
-            float ringEnvelope = exp(-abs(r - 0.29) * 4.2);
-            ink += palette(hue + r * 0.8 + 0.17 * sin(a * 3.0))
-                 * (lace * 0.095 + web * lace * 0.15) * ringEnvelope * weights.y;
+            // A faint, large-scale color wash gives the field atmosphere
+            // without overwhelming the geometry or the dark negative space.
+            float wash = .5 + .5 * dot(normalize(vec2(.7, .3)), p / max(aspect, 1.));
+            ink += palette(hue + .21 + wash * .45) * .004 * (.25 + mid);
+            // Beat-driven angular ripple; deliberately restrained and never a constant waveform.
+            float shock = polygon(local, 8., .10 + (1. - beat) * .42);
+            ink += palette(hue + .50) * stroke(shock, aa * 2.5) * beat * .035;
 
-            // Motif 3: braided streams crossing a drifting field.
-            vec2 s = p + 0.12 * vec2(sin(p.y * 6.0 + t * 0.6),
-                                    cos(p.x * 5.0 - t * 0.5));
-            for (int i = 0; i < 3; ++i) {
-                float k = float(i);
-                s = rotate(s, 0.34 + 0.24 * sin(t * 0.19 + k));
-                float strand = s.y - 0.20 * sin(s.x * (5.0 + k) + t * 0.9 + k * 2.1)
-                                  - 0.08 * sin(s.x * 13.0 - t * 0.65);
-                ink += palette(hue + k * 0.23 + s.x * 0.21)
-                     * ribbon(strand * 5.0, width) * weights.z * 0.16;
-            }
-
-            // A fourth scene injects actual audio into a distorted moving electrical ribbon.
-            vec2 w = rotate(local, t * .14 + uStyle.x * 1.8);
-            w.y += .11 * sin(w.x * 5.0 + t * .4);
-            float x = w.x / max(aspect, 1.0) + .5;
-            float signal = waveform(x);
-            float envelope = smoothstep(0.0, .07, x) * (1.0 - smoothstep(.93, 1.0, x));
-            float waveLine = w.y - signal * (.10 + .13 * bass);
-            float filament = ribbon(waveLine * 6.0, width);
-            float ghost = ribbon((waveLine + .055 * sin(w.x * 13.0 - t)) * 7.0, width);
-            ink += palette(hue + x * .42 + signal * .14) * envelope
-                   * (filament * .24 + ghost * .065) * (.08 + weights.w)
-                   * (.15 + .85 * energy);
-
-            // A broad moving plasma contour, not a separate layer of particles.
-            vec2 z = local + velocity * 14.0;
-            float plasma = sin(z.x * 5.0 + sin(z.y * 6.0 - t * .41))
-                         + cos(z.y * 5.0 + sin(z.x * 7.0 + t * .36));
-            float fold = ribbon(plasma, .16 + mid * .10);
-            ink += palette(hue + plasma * .18 + r * .3) * fold
-                   * (.015 + .06 * weights.x + .025 * weights.w) * (.4 + energy);
-
-            float spark = pow(max(0.0, sin(a * 17.0 + r * 33.0 - t * 4.0)
-                                    * cos(r * 27.0 + t * 2.2)), 18.0);
-            ink += palette(hue + r + 0.4) * spark * (0.003 + high * 0.018);
-            float pulseRing = exp(-abs(r - (0.16 + (1.0 - beat) * 0.3)) * 115.0);
-            ink += palette(hue + 0.25) * pulseRing * beat * 0.085;
-
-            // Soft additive injection keeps accumulated trails from turning flat white.
-            // Fresh cores stay vivid; quiet sections fade rather than filling with gray.
-            ink *= (.43 + energy * 2.0 + beat * 1.1);
-            float core = smoothstep(.10, .29, max(max(ink.r, ink.g), ink.b));
-            ink += vec3(core * (.04 + .10 * high + .07 * beat));
-            vec3 result = history + (1.0 - history * 0.82) * ink * dt;
-            fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+            ink *= .45 + energy * 1.7 + beat * .65;
+            vec3 result = history + (1. - history * .85) * ink * dt;
+            fragColor = vec4(clamp(result, 0., 1.), 1.);
         }
         """;
 }
