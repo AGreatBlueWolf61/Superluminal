@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using Avalonia.Controls;
 using Avalonia.OpenGL;
 using Avalonia.OpenGL.Controls;
@@ -15,6 +16,16 @@ public sealed class TransmutationView : OpenGlControlBase
     private int _read, _previous, _delta;
     private bool _reset = true;
     private int _resolution, _clock, _audio, _pulseUniform;
+    private int _sceneUniform, _styleUniform;
+    private readonly int[] _waveUniforms = new int[16];
+    private readonly float[] _wave = new float[64];
+    private readonly Random _random = new();
+    private Vector4 _scene = new(.65f, .12f, .15f, .08f);
+    private Vector4 _sceneFrom, _sceneTo;
+    private Vector4 _style = new(.4f, .35f, .5f, 0);
+    private Vector4 _styleFrom, _styleTo;
+    private double _sceneAge, _sceneDuration;
+    private int _lastMotif = 0;
     private float _pulse, _bassBaseline, _previousBass;
     private long _lastEnergy, _lastBeat;
     private float _bass, _mid, _treble;
@@ -22,6 +33,55 @@ public sealed class TransmutationView : OpenGlControlBase
     private long _last;
     public bool HasRendered { get; private set; }
     public string? ShaderError { get; private set; }
+
+    // Sample a recent stereo window without converting it into spectrum bars.
+    public void SetWaveform(float[] left, float[] right, double gain)
+    {
+        int count = Math.Min(left.Length, right.Length);
+        if (count == 0) return;
+        int window = Math.Min(count, 512);
+        int start = count - window;
+        lock (_wave)
+        {
+            for (int i = 0; i < _wave.Length; i++)
+            {
+                int index = start + i * (window - 1) / (_wave.Length - 1);
+                float value = .72f * left[index] + .28f * right[index];
+                _wave[i] = Math.Clamp(value * (float)gain, -1f, 1f);
+            }
+        }
+    }
+
+    // Independent scene parameters evolve slowly; each target is chosen anew.
+    private void AdvanceScene(double dt)
+    {
+        if (_sceneDuration == 0 || _sceneAge >= _sceneDuration)
+        {
+            _sceneFrom = _scene;
+            _styleFrom = _style;
+            int motif = (_lastMotif + 1 + _random.Next(3)) % 4;
+            _lastMotif = motif;
+            float[] weights = new float[4];
+            float total = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                weights[i] = i == motif ? .7f + .4f * _random.NextSingle()
+                                       : .02f + .25f * _random.NextSingle();
+                total += weights[i];
+            }
+            _sceneTo = new Vector4(weights[0], weights[1], weights[2], weights[3]) / total;
+            _styleTo = new Vector4(_random.NextSingle() * 2 - 1,
+                _random.NextSingle() * 2 - 1, .25f + .75f * _random.NextSingle(),
+                _style.W + (_random.NextSingle() - .5f) * .8f);
+            _sceneAge = 0;
+            _sceneDuration = 13 + _random.NextDouble() * 23;
+        }
+        _sceneAge += dt;
+        float x = (float)Math.Clamp(_sceneAge / 5.0, 0, 1);
+        x = x * x * (3 - 2 * x);
+        _scene = Vector4.Lerp(_sceneFrom, _sceneTo, x);
+        _style = Vector4.Lerp(_styleFrom, _styleTo, x);
+    }
 
     public void SetEnergy(double bass, double mid, double treble)
     {
@@ -81,6 +141,10 @@ public sealed class TransmutationView : OpenGlControlBase
             _previous = api.GetUniformLocation(_program, "uPrevious");
             _delta = api.GetUniformLocation(_program, "uDelta");
             _pulseUniform = api.GetUniformLocation(_program, "uPulse");
+            _sceneUniform = api.GetUniformLocation(_program, "uScene");
+            _styleUniform = api.GetUniformLocation(_program, "uStyle");
+            for (int i = 0; i < _waveUniforms.Length; i++)
+                _waveUniforms[i] = api.GetUniformLocation(_program, $"uWave[{i}]");
         }
         catch (Exception ex)
         {
@@ -113,6 +177,7 @@ public sealed class TransmutationView : OpenGlControlBase
             long now = Environment.TickCount64;
             double dt = _last == 0 ? 0 : Math.Clamp((now - _last) / 1000.0, 0, .1);
             _last = now;
+            AdvanceScene(dt);
             _pulse *= (float)Math.Exp(-dt * 4.5);
             _time = (_time + dt * (.55 + .40 * _bass + .22 * _pulse)) % 4096;
             double scale = Math.Min(1.0, 1600.0 / Math.Max(w, h));
@@ -135,6 +200,14 @@ public sealed class TransmutationView : OpenGlControlBase
             api.Uniform1(_clock, (float)_time);
             api.Uniform3(_audio, _bass, _mid, _treble);
             api.Uniform1(_pulseUniform, _pulse);
+            api.Uniform4(_sceneUniform, _scene.X, _scene.Y, _scene.Z, _scene.W);
+            api.Uniform4(_styleUniform, _style.X, _style.Y, _style.Z, _style.W);
+            lock (_wave)
+            {
+                for (int i = 0; i < _waveUniforms.Length; i++)
+                    api.Uniform4(_waveUniforms[i], _wave[i * 4], _wave[i * 4 + 1],
+                        _wave[i * 4 + 2], _wave[i * 4 + 3]);
+            }
             api.BindVertexArray(_vao);
             api.DrawArrays(PrimitiveType.Triangles, 0, 3);
             api.BindVertexArray(0);
@@ -229,6 +302,8 @@ public sealed class TransmutationView : OpenGlControlBase
         uniform float uDelta;
         uniform float uPulse;
         uniform vec3 uAudio;
+        uniform vec4 uScene, uStyle;
+        uniform vec4 uWave[16];
         uniform sampler2D uPrevious;
         out vec4 fragColor;
 
@@ -240,18 +315,25 @@ public sealed class TransmutationView : OpenGlControlBase
         }
 
         vec3 palette(float h) {
-            return 0.52 + 0.48 * cos(TAU * (h + vec3(0.0, 0.30, 0.64)));
+            vec3 c = 0.5 + 0.5 * cos(TAU * (h + vec3(0.0, 0.32, 0.67)));
+            return pow(c, vec3(1.65));
         }
 
         float ribbon(float x, float width) {
             float d = abs(x);
-            return exp(-d / width) + 0.16 * exp(-d * 5.0);
+            return exp(-d / width) + 0.13 * exp(-d / (width * 4.5));
         }
 
         // A slowly drifting, localized vortex velocity rather than a global spin.
         vec2 vortex(vec2 p, vec2 center, float strength) {
             vec2 d = p - center;
             return vec2(-d.y, d.x) * strength / (0.09 + dot(d, d));
+        }
+
+        float waveform(float x) {
+            float index = clamp(x, 0.0, 1.0) * 63.0;
+            int i = int(index), j = min(i + 1, 63);
+            return mix(uWave[i / 4][i % 4], uWave[j / 4][j % 4], fract(index));
         }
 
         void main() {
@@ -262,24 +344,27 @@ public sealed class TransmutationView : OpenGlControlBase
             float bass = uAudio.x, mid = uAudio.y, high = uAudio.z;
             float dt = uDelta * 60.0;
             float beat = uPulse;
-            float r = length(p);
-            float a = atan(p.y, p.x);
-            // Smoothly shift emphasis between three original motifs over time.
-            vec3 weights = 0.5 + 0.5 * cos(t * 0.17 + vec3(0.0, 2.094, 4.188));
-            weights *= weights;
-            weights /= max(dot(weights, vec3(1.0)), 0.001);
+            vec2 centerDrift = vec2(sin(t * .17), cos(t * .13)) * (.08 + .14 * uStyle.z);
+            vec2 local = p - centerDrift;
+            float r = length(local);
+            float a = atan(local.y, local.x);
+            vec4 weights = uScene;
+            float energy = clamp(bass * .56 + mid * .30 + high * .14, 0.0, 1.0);
 
             vec2 velocity = vec2(0.0);
             for (int i = 0; i < 3; ++i) {
                 float k = float(i);
                 vec2 center = vec2(0.34 * sin(t * 0.19 + k * 2.1),
                                    0.26 * cos(t * 0.23 + k * 2.3));
-                velocity += vortex(p, center, 0.0027 * sin(t * 0.21 + k * 2.4));
+                velocity += vortex(p, center, 0.0043 * sin(t * 0.21 + k * 2.4 + uStyle.x * 2.0));
             }
-            vec2 q = p + velocity * dt * (1.0 + 1.9 * mid);
-            q = rotate(q, dt * (0.002 + 0.010 * sin(r * 8.0 - t * 0.7) + beat * 0.013));
-            q *= exp(-dt * (0.002 + 0.004 * bass + 0.012 * beat));
-            q += dt * (0.001 + 0.0035 * mid) *
+            vec2 q = p + velocity * dt * (0.45 + 1.8 * bass + 1.9 * mid + beat);
+            q -= centerDrift;
+            q = rotate(q, dt * (0.007 * uStyle.x + 0.016 * sin(r * 8.0 - t * 0.7)
+                      + beat * 0.019 * uStyle.x));
+            q *= exp(-dt * (0.005 * uStyle.y + 0.007 * bass + 0.018 * beat));
+            q += centerDrift;
+            q += dt * (0.0008 + 0.0055 * mid) * uStyle.z *
                 vec2(sin(q.y * 12.0 + t * 0.73 + sin(q.x * 5.0)),
                      cos(q.x * 10.0 - t * 0.51 + cos(q.y * 7.0)));
             vec2 sampleUv = q / vec2(aspect, 1.0) + 0.5;
@@ -289,14 +374,21 @@ public sealed class TransmutationView : OpenGlControlBase
             vec3 history = vec3(texture(uPrevious, clamp(sampleUv + offset, 0.0, 1.0)).r,
                                 texture(uPrevious, clamp(sampleUv, 0.0, 1.0)).g,
                                 texture(uPrevious, clamp(sampleUv - offset, 0.0, 1.0)).b);
-            float edge = smoothstep(0.0, 0.02, min(min(sampleUv.x, sampleUv.y),
+            // Diffuse bright history over neighboring pixels while retaining sharp new ink.
+            vec2 texel = vec2(1.0) / uResolution;
+            vec3 halo = .25 * (texture(uPrevious, sampleUv + vec2(2.5 * texel.x, 0)).rgb
+                            + texture(uPrevious, sampleUv - vec2(2.5 * texel.x, 0)).rgb
+                            + texture(uPrevious, sampleUv + vec2(0, 2.5 * texel.y)).rgb
+                            + texture(uPrevious, sampleUv - vec2(0, 2.5 * texel.y)).rgb);
+            float edge = smoothstep(-0.025, 0.008, min(min(sampleUv.x, sampleUv.y),
                          min(1.0 - sampleUv.x, 1.0 - sampleUv.y)));
-            history = max(vec3(0.0), mix(history, history.gbr, min(0.04, dt * 0.004))
-                       * pow(0.979 - 0.007 * beat, dt) - 0.0014 * dt) * edge;
+            history = mix(history, halo, min(.23, dt * (.065 + .07 * beat)));
+            history = max(vec3(0.0), mix(history, history.gbr, min(0.04, dt * 0.003))
+                       * pow(0.982 - 0.007 * beat, dt) - 0.0045 * dt) * edge;
 
             vec3 ink = vec3(0.0);
-            float hue = t * 0.036;
-            float width = 0.027 + 0.018 * bass + 0.015 * beat;
+            float hue = t * 0.029 + uStyle.w;
+            float width = 0.021 + 0.024 * bass + 0.012 * beat;
 
             // Motif 1: folded silk ribbons flowing from wandering sources.
             for (int i = 0; i < 4; ++i) {
@@ -307,7 +399,7 @@ public sealed class TransmutationView : OpenGlControlBase
                             + cos(v.y * (7.0 + mid * 3.0) - sin(v.x * 6.0 - t * 0.8));
                 float envelope = exp(-dot(v, v) * 2.0);
                 ink += palette(hue + k * 0.19 + length(v) * 0.4)
-                     * ribbon(field, width) * envelope * weights.x * 0.042;
+                     * ribbon(field, width) * envelope * weights.x * 0.13;
             }
 
             // Motif 2: an asymmetrical, breathing lace of nested loops.
@@ -318,7 +410,7 @@ public sealed class TransmutationView : OpenGlControlBase
             float web = ribbon(sin(a * 6.0 + r * 12.0 - t * 0.7), width);
             float ringEnvelope = exp(-abs(r - 0.29) * 4.2);
             ink += palette(hue + r * 0.8 + 0.17 * sin(a * 3.0))
-                 * (lace * 0.046 + web * lace * 0.06) * ringEnvelope * weights.y;
+                 * (lace * 0.095 + web * lace * 0.15) * ringEnvelope * weights.y;
 
             // Motif 3: braided streams crossing a drifting field.
             vec2 s = p + 0.12 * vec2(sin(p.y * 6.0 + t * 0.6),
@@ -329,18 +421,42 @@ public sealed class TransmutationView : OpenGlControlBase
                 float strand = s.y - 0.20 * sin(s.x * (5.0 + k) + t * 0.9 + k * 2.1)
                                   - 0.08 * sin(s.x * 13.0 - t * 0.65);
                 ink += palette(hue + k * 0.23 + s.x * 0.21)
-                     * ribbon(strand * 5.0, width) * weights.z * 0.072;
+                     * ribbon(strand * 5.0, width) * weights.z * 0.16;
             }
+
+            // A fourth scene injects actual audio into a distorted moving electrical ribbon.
+            vec2 w = rotate(local, t * .14 + uStyle.x * 1.8);
+            w.y += .11 * sin(w.x * 5.0 + t * .4);
+            float x = w.x / max(aspect, 1.0) + .5;
+            float signal = waveform(x);
+            float envelope = smoothstep(0.0, .07, x) * (1.0 - smoothstep(.93, 1.0, x));
+            float waveLine = w.y - signal * (.10 + .13 * bass);
+            float filament = ribbon(waveLine * 6.0, width);
+            float ghost = ribbon((waveLine + .055 * sin(w.x * 13.0 - t)) * 7.0, width);
+            ink += palette(hue + x * .42 + signal * .14) * envelope
+                   * (filament * .24 + ghost * .065) * (.08 + weights.w)
+                   * (.15 + .85 * energy);
+
+            // A broad moving plasma contour, not a separate layer of particles.
+            vec2 z = local + velocity * 14.0;
+            float plasma = sin(z.x * 5.0 + sin(z.y * 6.0 - t * .41))
+                         + cos(z.y * 5.0 + sin(z.x * 7.0 + t * .36));
+            float fold = ribbon(plasma, .16 + mid * .10);
+            ink += palette(hue + plasma * .18 + r * .3) * fold
+                   * (.015 + .06 * weights.x + .025 * weights.w) * (.4 + energy);
 
             float spark = pow(max(0.0, sin(a * 17.0 + r * 33.0 - t * 4.0)
                                     * cos(r * 27.0 + t * 2.2)), 18.0);
             ink += palette(hue + r + 0.4) * spark * (0.003 + high * 0.018);
             float pulseRing = exp(-abs(r - (0.16 + (1.0 - beat) * 0.3)) * 115.0);
-            ink += palette(hue + 0.25) * pulseRing * beat * 0.035;
+            ink += palette(hue + 0.25) * pulseRing * beat * 0.085;
 
             // Soft additive injection keeps accumulated trails from turning flat white.
-            vec3 result = history + (1.0 - history * 0.7) * ink * dt
-                                    * (0.7 + bass * 0.7 + high * 0.45 + beat * 0.7);
+            // Fresh cores stay vivid; quiet sections fade rather than filling with gray.
+            ink *= (.43 + energy * 2.0 + beat * 1.1);
+            float core = smoothstep(.10, .29, max(max(ink.r, ink.g), ink.b));
+            ink += vec3(core * (.04 + .10 * high + .07 * beat));
+            vec3 result = history + (1.0 - history * 0.82) * ink * dt;
             fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
         }
         """;
