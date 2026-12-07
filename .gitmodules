@@ -1,0 +1,3 @@
+[submodule "references/wmp-legacy-visualizers"]
+	path = references/wmp-legacy-visualizers
+	url = https://github.com/ryancircelli/wmp-legacy-visualizers.git
