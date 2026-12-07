@@ -6,9 +6,10 @@ Its own code is MIT except its LGPL-2.1 Goom port. Its README expressly distingu
 ## Selectable upstream content
 
 - Goom: 320 × 240, 480 × 360, 600 × 480, 800 × 600 (LGPL-2.1).
+- Alchemy Studio: upstream MIT-licensed Alchemy scheduler with an original Superluminal-only effect pool and original slot configuration; no original Alchemy preset is rendered.
 - TwistedPixel engine: the upstream author's **own** twelve MIT-licensed scripts, not Visolu's 333 original presets. Names are individually selectable as Scripted modes: Aurora Fold, Copper Loom, Ember Drift, Glass Orchid, Moth Lantern, Night Ferry, Pollen Storm, Prism Tunnel, Quartz Bloom, Signal Garden, Tidal Lattice, Velvet Pulse.
 
-The scripted modes use a 320 × 240 software surface and an independent Node worker. The worker compiles the pinned upstream TypeScript with TypeScript 5.9.3 and uses only the explicitly listed original script files. It builds a stereo spectrum from the live waveform (not the WMP analyzer), and retains the last completed frame during silence. Its rendering may be slower than the native C# modes.
+Alchemy Studio uses a 480 × 300 software surface. The scripted modes use a 320 × 240 software surface and an independent Node worker. The worker compiles the pinned upstream TypeScript with TypeScript 5.9.3 and uses only the explicitly listed original script files. It builds a stereo spectrum from the live waveform (not the WMP analyzer), and retains the last completed frame during silence. Its rendering may be slower than the native C# modes.
 
 ### Setup
 
@@ -18,13 +19,13 @@ npm ci --prefix Visualizations/Modules
 dotnet run
 ```
 
-Node 24+ must be installed, and the npm command is required only for the scripted modes. Goom and the native modes do not require the npm dependency. The compiler package is Apache-2.0; its notices are included in its installed package. The reference source and MIT/LGPL notices remain in the pinned submodule.
+Node 24+ must be installed, and the npm command is required for the scripted modes and Alchemy Studio. Goom and the native modes do not require the npm dependency. The compiler package is Apache-2.0; its notices are included in its installed package. The reference source and MIT/LGPL notices remain in the pinned submodule.
 
 ## Coverage of the requested fidelity table
 
 | Reference family | Superluminal status |
 | --- | --- |
-| Alchemy, WMP 9–12 | Original alternative: Transmutation; exact presets reference-only |
+| Alchemy, WMP 9–12 | Alchemy Studio uses the actual upstream scheduler with original Superluminal effects; exact Microsoft presets reference-only. Transmutation also available. |
 | Bars and Waves, WMP 7–12 | Original stereo waveform and frequency spectrum; version-specific presets reference-only |
 | Battery, WMP 8–12 | Reference-only; original feedback modes available |
 | Ambience | Reference-only |

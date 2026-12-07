@@ -12,7 +12,8 @@ namespace Superluminal.Visualizations.Modules;
 public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposable
 {
     private readonly int _preset;
-    private readonly bool _scripted;
+    private readonly string _sourceFile;
+    private readonly bool _requiresCompiler;
     private readonly string _worker;
     private readonly int _sampleCount;
     private readonly object _gate = new();
@@ -23,12 +24,13 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
     public int[] Pixels { get; }
     public bool HasFrame { get { lock (_gate) return _session?.HasFrame == true; } }
 
-    protected ExternalSoftwareModule(int preset, int width, int height, bool scripted)
+    protected ExternalSoftwareModule(int preset, int width, int height, string worker, string sourceFile, int sampleCount, bool requiresCompiler)
     {
         _preset = preset;
-        _scripted = scripted;
-        _worker = scripted ? "scripted-worker.mjs" : "goom-worker.mjs";
-        _sampleCount = scripted ? 1024 : 512;
+        _worker = worker;
+        _sourceFile = sourceFile;
+        _sampleCount = sampleCount;
+        _requiresCompiler = requiresCompiler;
         Width = width;
         Height = height;
         Pixels = new int[Width * Height];
@@ -102,10 +104,10 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
                 if (!File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", _worker)))
                     continue;
                 if (!File.Exists(Path.Combine(dir.FullName, "references", "wmp-legacy-visualizers",
-                    "visualizers", "src", _scripted ? "twistedpixel" : "goom", "index.ts")))
+                    "visualizers", "src", _sourceFile)))
                     throw new InvalidOperationException("Renderer source is missing. Run git submodule update --init --recursive.");
-                if (_scripted && !File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", "node_modules", "typescript", "package.json")))
-                    throw new InvalidOperationException("Scripted presets require TypeScript. Run npm ci --prefix Visualizations/Modules.");
+                if (_requiresCompiler && !File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", "node_modules", "typescript", "package.json")))
+                    throw new InvalidOperationException("This renderer requires TypeScript. Run npm ci --prefix Visualizations/Modules.");
                 return dir.FullName;
             }
         }
@@ -216,15 +218,20 @@ public sealed class GoomModule : ExternalSoftwareModule
     public GoomModule(int preset) : base(preset,
         preset switch { 0 => 320, 1 => 480, 2 => 600, 3 => 800, _ => throw new ArgumentOutOfRangeException(nameof(preset)) },
         preset switch { 0 => 240, 1 => 360, 2 => 480, 3 => 600, _ => throw new ArgumentOutOfRangeException(nameof(preset)) },
-        false) { }
+        "goom-worker.mjs", "goom/index.ts", 512, false) { }
 }
 
 // These are the upstream project's own MIT-licensed scripts, not the
 // proprietary TwistedPixel preset collection.
 public sealed class ScriptedPresetModule : ExternalSoftwareModule
 {
-    public ScriptedPresetModule(int preset) : base(preset, 320, 240, true)
+    public ScriptedPresetModule(int preset) : base(preset, 320, 240, "scripted-worker.mjs", "twistedpixel/index.ts", 1024, true)
     {
         if ((uint)preset >= 12) throw new ArgumentOutOfRangeException(nameof(preset));
     }
+}
+
+public sealed class AlchemyStudioModule : ExternalSoftwareModule
+{
+    public AlchemyStudioModule() : base(0, 480, 300, "alchemy-studio-worker.mjs", "alchemy.ts", 1024, true) { }
 }
