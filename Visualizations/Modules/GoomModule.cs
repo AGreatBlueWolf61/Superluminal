@@ -130,7 +130,6 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 CreateNoWindow = true, WorkingDirectory = root
             };
-            info.ArgumentList.Add("--experimental-transform-types");
             info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", "goom-worker.mjs"));
             info.ArgumentList.Add(root);
             info.ArgumentList.Add(preset.ToString(CultureInfo.InvariantCulture));

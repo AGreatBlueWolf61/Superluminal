@@ -1,7 +1,7 @@
 // Optional bridge to the upstream LGPL-2.1 Goom engine. No Microsoft DLLs,
 // proprietary visualization presets, font or credits assets are loaded.
-import { registerHooks } from 'node:module';
-import { existsSync, realpathSync } from 'node:fs';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { existsSync, realpathSync, readFileSync } from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { endianness } from 'node:os';
@@ -15,7 +15,38 @@ const src = realpathSync(path.join(root, 'references', 'wmp-legacy-visualizers',
 const entry = path.join(src, 'goom', 'index.ts');
 if (!existsSync(entry)) throw new Error('Initialize the WMP legacy visualizers Git submodule first');
 
-// Node 24 handles TypeScript natively; upstream uses extensionless relative imports.
+// Node 26 removed its transform-types option. Use the stable strip-only API
+// and lower the five parameter-property constructors in the pinned Goom port
+// in memory. No submodule files are changed; all effect logic stays upstream.
+const sourceUrl = pathToFileURL(src + path.sep).href;
+const parameterProperties = new Map([
+  ['ifs.ts', ['rnd', 'crt']],
+  ['lines.ts', ['rnd']],
+  ['stars.ts', ['rnd']],
+  ['tentacles.ts', ['rnd']],
+  ['zoom.ts', ['rnd', 'crt']]
+]);
+
+function lowerParameterProperties(source, filename) {
+  const names = parameterProperties.get(filename);
+  if (!names) return source;
+  let matched = false;
+  source = source.replace(/constructor\(([^)]*)\)\s*\{/g, (original, parameters) => {
+    const found = [...parameters.matchAll(/\bprivate\s+(\w+)\s*:/g)].map(m => m[1]);
+    if (!found.length) return original;
+    if (matched || found.join(',') !== names.join(','))
+      throw new Error('Unexpected Goom constructor in ' + filename);
+    matched = true;
+    const fields = names.map(name => name + ';').join(' ');
+    const args = parameters.replace(/\bprivate\s+(\w+)\s*:/g, '$1:');
+    const assignments = names.map(name => 'this.' + name + ' = ' + name + ';').join(' ');
+    return fields + '\n  constructor(' + args + ') { ' + assignments;
+  });
+  if (!matched) throw new Error('Expected Goom constructor not found in ' + filename);
+  return source;
+}
+
+// Upstream uses extensionless relative imports.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith('.') && context.parentURL?.startsWith(pathToFileURL(src + path.sep).href)
@@ -24,6 +55,14 @@ registerHooks({
       if (existsSync(fileURLToPath(candidate))) return nextResolve(candidate.href, context);
     }
     return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (!url.startsWith(sourceUrl) || !url.endsWith('.ts')) return nextLoad(url, context);
+    const filename = fileURLToPath(url);
+    let source = readFileSync(filename, 'utf8');
+    if (path.dirname(filename) === path.join(src, 'goom'))
+      source = lowerParameterProperties(source, path.basename(filename));
+    return { format: 'module', source: stripTypeScriptTypes(source), shortCircuit: true };
   }
 });
 

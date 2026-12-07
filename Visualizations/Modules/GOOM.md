@@ -19,7 +19,9 @@ git submodule update --init --recursive
 dotnet run
 ```
 
-No npm install is necessary. The other visualizations do not require Node.js.
+No npm install is necessary. The worker supports Node 24 and newer without the
+removed experimental-transform-types flag; its loader lowers the pinned port's
+five parameter-property constructors in memory before stripping TypeScript types. The other visualizations do not require Node.js.
 When you select Goom, the app streams the newest 512 stereo waveform samples
 per channel to a separate worker and presents completed pixel frames using the
 shared GPU presenter. Switching away or exiting stops the worker. If startup
@@ -35,7 +37,7 @@ The independently implemented TypeScript Goom port by Ryan Circelli in
 LGPL version 2.1; its complete license is in that directory's `LICENSE`.
 Other shared upstream code is MIT-licensed; see the submodule root
 `LICENSE`. The submodule pins the exact source used and the worker loads
-it without modification, so the renderer is replaceable independently of
+it without changing the submodule files, so the renderer is replaceable independently of
 Superluminal. See https://github.com/ryancircelli/wmp-legacy-visualizers
 for the source and attribution.
 
