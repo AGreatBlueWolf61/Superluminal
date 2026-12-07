@@ -21,6 +21,9 @@ public partial class MainWindow : Window
     private readonly ProgressBar _right = new() { Maximum = 100, Height = 20 };
     private readonly TextBlock _status = new() { Text = "Waiting for audio...", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _format = new() { Text = "No samples yet" };
+    private readonly EventHorizonView _eventHorizon = new() { MinHeight = 160, IsVisible = false };
+    private long _gpuSelectedAt;
+    private string? _gpuError;
     private readonly SpectrumView _spectrum = new() { MinHeight = 160, IsVisible = false };
     private readonly WaveformView _waveform = new() { MinHeight = 160 };
     private readonly Slider _gain = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 280 };
@@ -64,14 +67,17 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon" },
             SelectedIndex = 0,
             MinWidth = 170
         };
         var legend = new TextBlock { Text = "Cyan: L   Purple: R", VerticalAlignment = VerticalAlignment.Center };
         mode.SelectionChanged += (_, _) =>
         {
+            _gpuError = null;
             _waveform.IsVisible = mode.SelectedIndex == 0;
+            _eventHorizon.IsVisible = mode.SelectedIndex == 5;
+            if (_eventHorizon.IsVisible) _gpuSelectedAt = Environment.TickCount64;
             _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
             _spectrum.IsHorizon = mode.SelectedIndex == 3;
@@ -83,6 +89,7 @@ public partial class MainWindow : Window
                 2 => "Pulsar — radial spectrum",
                 3 => "Horizon — spectral landscape",
                 4 => "Nebula — cosmic particle field",
+                5 => "Event Horizon — OpenGL shader",
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -139,9 +146,12 @@ public partial class MainWindow : Window
         _waveform.Margin = new Thickness(0, 14);
         _spectrum.Margin = new Thickness(0, 14);
         Grid.SetRow(_spectrum, 1);
+        Grid.SetRow(_eventHorizon, 1);
+        _eventHorizon.Margin = new Thickness(0, 14);
         layout.Children.Add(header);
         layout.Children.Add(_waveform);
         layout.Children.Add(_spectrum);
+        layout.Children.Add(_eventHorizon);
         layout.Children.Add(footer);
         Content = layout;
 
@@ -152,7 +162,7 @@ public partial class MainWindow : Window
         {
             header.IsVisible = footer.IsVisible = true;
             layout.Margin = new Thickness(24);
-            _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
+            _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
                 idleTimer.Start();
@@ -163,7 +173,7 @@ public partial class MainWindow : Window
             if (autoHide.IsChecked != true || preferencesOpen || mode.IsDropDownOpen) return;
             header.IsVisible = footer.IsVisible = false;
             layout.Margin = new Thickness(0);
-            _waveform.Margin = _spectrum.Margin = new Thickness(0);
+            _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
@@ -242,7 +252,19 @@ public partial class MainWindow : Window
             idleTimer.Stop();
             cycleTimer.Stop();
         };
-        _timer.Tick += (_, _) => UpdateMeter();
+        _timer.Tick += (_, _) =>
+        {
+            UpdateMeter();
+            if (_eventHorizon.IsVisible &&
+                (_eventHorizon.ShaderError != null ||
+                 (!_eventHorizon.HasRendered && Environment.TickCount64 - _gpuSelectedAt > 5000)))
+            {
+                string error = _eventHorizon.ShaderError ?? "OpenGL context did not initialize";
+                mode.SelectedIndex = 1;
+                _gpuError = "Event Horizon unavailable: " + error;
+                _status.Text = _gpuError;
+            }
+        };
         Opened += (_, _) => StartCapture();
         Closed += (_, _) =>
         {
@@ -339,8 +361,13 @@ public partial class MainWindow : Window
         }
         if (_waveform.IsVisible)
             _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
-        if (_spectrum.IsVisible)
+        if (_spectrum.IsVisible || _eventHorizon.IsVisible)
             _spectrum.SetSamples(_displayLeft, _displayRight, active ? reading!.Rate : 0, _gain.Value);
+        if (_eventHorizon.IsVisible)
+        {
+            var energy = _spectrum.GetEnergy();
+            _eventHorizon.SetEnergy(energy.Bass, energy.Mid, energy.Treble);
+        }
         _left.Value = active ? reading!.Left * 100 : 0;
         _right.Value = active ? reading!.Right * 100 : 0;
         if (reading != null)
@@ -348,6 +375,6 @@ public partial class MainWindow : Window
             double rms = active ? reading.Rms : 0;
             _format.Text = $"{reading.Rate:N0} Hz | {reading.Channels} channel(s) | RMS: {rms:P1}";
         }
-        _status.Text = error ?? (active ? "Receiving system audio" : "Listening — waiting for audio");
+        _status.Text = error ?? _gpuError ?? (active ? "Receiving system audio" : "Listening — waiting for audio");
     }
 }
