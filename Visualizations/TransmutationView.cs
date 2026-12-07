@@ -306,33 +306,42 @@ public sealed class TransmutationView : OpenGlControlBase
         out vec4 fragColor;
 
         const float TAU = 6.2831853;
+
         vec2 rotate(vec2 p, float a) {
             float c = cos(a), s = sin(a);
             return mat2(c, -s, s, c) * p;
         }
-        vec3 palette(float h) {
-            vec3 c = .5 + .5 * cos(TAU * (h + vec3(0., .33, .67)));
-            return pow(c, vec3(2.15));
+        vec3 wheel(float h) {
+            return .5 + .5 * cos(TAU * (h + vec3(0., .3333, .6667)));
         }
-        float waveform(float x) {
+        float wave(float x) {
             float index = clamp(x, 0., 1.) * 63.;
             int i = int(index), j = min(i + 1, 63);
             return mix(uWave[i / 4][i % 4], uWave[j / 4][j % 4], fract(index));
         }
-        // Signed distance to regular polygons; roundness varies continuously.
-        float polygon(vec2 p, float sides, float radius) {
-            float a = atan(p.y, p.x);
-            float sector = TAU / sides;
-            return length(p) * cos(floor(.5 + a / sector) * sector - a) - radius;
+
+        // Smooth sweeping orbits with different phases, radii and turning points.
+        vec2 trajectory(float t, float k, float aspect, float style) {
+            float a = t * (.85 + .13 * k) + k * 2.17;
+            return vec2(aspect * (.34 * sin(a) + .08 * sin(t * .37 + k * 3.1)),
+                        .36 * cos(a * .78 + k * .91) + .07 * sin(a * 1.9 + style));
         }
-        float filled(float d, float aa) {
-            return 1. - smoothstep(-aa, aa, d);
-        }
-        float stroke(float d, float w) {
-            return 1. - smoothstep(w * .3, w, abs(d));
-        }
-        float hash(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+
+        // Shaded discs and rounded polygonal medallions, with crisp contrasting rims.
+        vec3 stamp(vec3 paper, vec2 p, vec2 center, float radius, float roundness,
+                   float turn, vec3 color, float opacity, float aa) {
+            vec2 delta = p - center;
+            if (max(abs(delta.x), abs(delta.y)) > radius * 1.25 + aa) return paper;
+            vec2 v = rotate(delta / radius, turn);
+            float circular = length(v);
+            float hexagonal = max(abs(v.x) * .866025 + abs(v.y) * .5, abs(v.y));
+            float d = mix(circular, hexagonal, roundness);
+            float coverage = (1. - smoothstep(1. - aa / radius, 1. + aa / radius, d)) * opacity;
+            float inner = 1. - smoothstep(.86, .94, d);
+            float shade = clamp(1.03 - circular * .34 + v.y * .14 - v.x * .12, .4, 1.);
+            vec3 interior = color * shade + vec3(.035);
+            vec3 rim = mix(color * .23, vec3(.16, .055, .10), .45);
+            return mix(paper, mix(rim, interior, inner), coverage);
         }
 
         void main() {
@@ -341,164 +350,65 @@ public sealed class TransmutationView : OpenGlControlBase
             vec2 p = (uv - .5) * vec2(aspect, 1.);
             float t = uTime, dt = uDelta * 60.;
             float bass = uAudio.x, mid = uAudio.y, high = uAudio.z, beat = uPulse;
-            float energy = clamp(bass * .56 + mid * .30 + high * .14, 0., 1.);
-            float aa = 1.5 / uResolution.y;
-            float hue = t * .027 + uStyle.w;
-            vec2 center = vec2(.16 * sin(t * .17), .11 * cos(t * .13));
-            vec2 local = p - center;
-            float r = length(local);
-            float angle = atan(local.y, local.x);
-            vec4 weights = uScene;
-            weights /= max(dot(weights, vec4(1.)), .001);
+            float energy = clamp(bass * .55 + mid * .32 + high * .13, 0., 1.);
+            float aa = 1.05 / uResolution.y;
+            float hue = t * .021 + uStyle.w * .48;
 
-            // Coherent canvas transform. Mostly zoom, rotation and affine shear,
-            // with only a small amount of localized distortion.
-            vec2 q = rotate(local, dt * (.006 * uStyle.x + .005 * beat));
-            q *= exp(-dt * (.005 * uStyle.y + .009 * bass + .021 * beat));
-            q.x += q.y * dt * .006 * uStyle.x;
-            q.y += dt * .0015 * mid * sin(q.x * 5. + t * .32);
-            q += center + dt * .0015 * vec2(cos(t * .23), sin(t * .19));
-            vec2 prevUv = q / vec2(aspect, 1.) + .5;
-            vec2 texel = 1. / uResolution;
-            vec3 history = texture(uPrevious, prevUv).rgb;
-            vec3 blur = .25 * (texture(uPrevious, prevUv + vec2(texel.x, 0.)).rgb
-                            + texture(uPrevious, prevUv - vec2(texel.x, 0.)).rgb
-                            + texture(uPrevious, prevUv + vec2(0., texel.y)).rgb
-                            + texture(uPrevious, prevUv - vec2(0., texel.y)).rgb);
-            float edge = smoothstep(-.015, .015, min(min(prevUv.x, prevUv.y),
-                         min(1. - prevUv.x, 1. - prevUv.y)));
-            // A weaker second, counter-rotating feedback path creates nested echoes.
-            vec2 echo = rotate(local, -.025 * uStyle.x - .018 * beat) * (.984 - .018 * bass);
-            vec2 echoUv = (echo + center) / vec2(aspect, 1.) + .5;
-            vec3 reflection = texture(uPrevious, echoUv).rgb;
-            history = mix(history, blur, min(.13, dt * .048));
-            history = mix(history, reflection, min(.045, dt * (.008 + .014 * mid)));
-            history = max(vec3(0.), history * pow(.951, dt) - .008 * dt) * edge;
+            // A gently changing matte color field, not a black neon stage.
+            float gradient = clamp(.5 + .47 * uv.y + .12 * sin(t * .18 + uv.x * 2.2), 0., 1.);
+            vec3 bgA = mix(vec3(.115, .115, .155), wheel(hue + .26), .20);
+            vec3 bgB = mix(vec3(.12, .10, .17), wheel(hue + .53), .28);
+            vec3 background = mix(bgA, bgB, gradient);
+            float broad = .025 * sin(uv.x * 3.2 - uv.y * 3.7 + t * .21);
+            background += vec3(broad);
+            vec2 drift = vec2(cos(t * .23), sin(t * .19)) * (.0007 + .0013 * bass);
+            vec2 oldUv = (uv - .5) * (1. - dt * (.001 + .003 * beat)) + .5 + drift * dt;
+            vec3 old = texture(uPrevious, oldUv).rgb;
+            // Old imagery gently bleaches into the field instead of accumulating white glow.
+            vec3 color = mix(background, old, pow(.89, dt));
 
-            vec3 ink = vec3(0.);
-            // A: layered folded geometry. Each iteration creates new facets at a
-            // smaller spatial scale, all sharing the same evolving coordinate field.
-            vec2 f = rotate(local, t * .08 + uStyle.x * .4);
-            vec3 foldedInk = vec3(0.);
-            float scale = 1.;
-            for (int i = 0; i < 5; i++) {
-                float k = float(i);
-                f = abs(f);
-                if (f.x < f.y) f = f.yx;
-                f = rotate(f, .54 + .12 * sin(t * .21 + k * 1.3));
-                f = f * 1.67 - vec2(.47 + .05 * sin(t * .23 + k), .20);
-                scale *= 1.67;
-                float shape = abs(f.x) + .76 * abs(f.y) - (.29 + .08 * bass + .035 * beat);
-                float facets = filled(shape, aa * scale);
-                float sharp = stroke(shape, .017 + aa * scale);
-                float inside = stroke(abs(f.x - f.y) - .10, .014) * facets;
-                float shade = .34 + .65 * clamp(.5 + f.x * 1.4, 0., 1.);
-                vec3 col = palette(hue + k * .17 + f.y * .28);
-                foldedInk += col * (facets * shade * .035 + sharp * .091 + inside * .062)
-                           / (1. + k * .21);
-            }
-            ink += weights.x * foldedInk;
-
-            // B: irregular stained-glass cells with internal triangular facets.
-            vec2 tile = rotate(local, t * .055 + .37 * uStyle.x) * (5.5 + 2.5 * uStyle.z);
-            tile += vec2(t * .12, -t * .09);
-            vec2 grid = floor(tile), pos = fract(tile);
-            float first = 10., second = 10., key = 0.;
-            vec2 nearest = vec2(0.);
-            for (int j = -1; j <= 1; j++) {
-                for (int i = -1; i <= 1; i++) {
-                    vec2 offset = vec2(float(i), float(j));
-                    vec2 id = grid + offset;
-                    float h = hash(id);
-                    vec2 seed = offset + .5 + .31 * vec2(
-                        cos(h * TAU + t * .29), sin(h * TAU - t * .21));
-                    vec2 v = seed - pos;
-                    float d = dot(v, v);
-                    if (d < first) {
-                        second = first; first = d; key = h; nearest = v;
-                    } else if (d < second) { second = d; }
+            // Several offset copies of real audio traces emanate from slowly turning axes.
+            // They remain translucent and mostly straight, with fine audio-driven deviations.
+            for (int group = 0; group < 2; group++) {
+                float g = float(group);
+                float axis = t * (.15 + g * .027) + .72 + g * 1.81;
+                vec2 anchor = vec2(.16 * sin(t * .32 + g * 2.2),
+                                   .12 * cos(t * .27 + g * 1.7));
+                vec2 v = rotate(p - anchor, axis);
+                float lengthX = max(.55, aspect * (.56 + .12 * uScene.z));
+                float x = v.x / lengthX + .5;
+                float cap = smoothstep(0., .018, x) * (1. - smoothstep(.982, 1., x));
+                for (int j = 0; j < 7; j++) {
+                    float k = float(j);
+                    float spread = (.020 + .027 * mid + .014 * beat) * (x - .15);
+                    float signal = wave(x) * (.007 + .025 * energy);
+                    float path = v.y - (k - 3.) * spread - signal * (1. + k * .085);
+                    float line = 1. - smoothstep(aa * .55, aa * (1.7 + high), abs(path));
+                    vec3 trace = mix(wheel(hue + .58 + g * .22 + k * .024), vec3(.8), .13);
+                    float opacity = cap * line * (.19 + energy * .37) * (1. - k * .045);
+                    color = mix(color, trace, opacity);
                 }
             }
-            float border = sqrt(max(second, 0.)) - sqrt(max(first, 0.));
-            float cell = smoothstep(.035, .10, border);
-            float lead = 1. - smoothstep(.012, .045, border);
-            float theta = atan(nearest.y, nearest.x);
-            float face = .33 + .67 * abs(cos(floor(theta * 6. / TAU) * TAU / 6. + key));
-            float jewel = polygon(rotate(nearest, key * TAU), 3. + floor(key * 4.), .17 + bass * .065);
-            float etch = stroke(jewel, .022 + high * .018);
-            float gate = smoothstep(.10, .35, key);
-            vec3 glass = palette(hue + key * .68);
-            ink += weights.y * (glass * cell * face * gate * .073
-                + palette(hue + key * .68 + .33) * lead * .080
-                + glass * etch * .15 + glass * filled(jewel, .025) * .035);
 
-            // C: deep, faceted corridors with aligned ribs and alternating panels.
-            vec2 z = rotate(local, t * .075);
-            float zangle = atan(z.y, z.x);
-            float zrad = max(mix(polygon(z, 6., 0.), polygon(rotate(z, .35), 4., 0.),
-                                 .35 + .25 * uStyle.z), .018);
-            float depth = log(zrad) * 6.5 - t * (.73 + .30 * uStyle.y);
-            float ringId = floor(depth);
-            float band = fract(depth);
-            float sectors = (zangle + 3.14159265) * 12. / TAU;
-            float sector = floor(sectors);
-            float angular = fract(sectors);
-            float panel = smoothstep(.08, .2, band) * (1. - smoothstep(.76, .9, band));
-            float rib = stroke(band - .12, .048) + .5 * stroke(band - .82, .035);
-            float spine = stroke(angular - .5, .04);
-            float diagonal = stroke(angular - band, .05);
-            float segment = mod(ringId + sector, 2.);
-            vec3 tunnelCol = palette(hue + ringId * .092 + sector * .11);
-            float tunnelMask = smoothstep(.032, .085, zrad);
-            ink += weights.z * tunnelMask * (tunnelCol * (panel * (.025 + segment * .058)
-                    + rib * .072 + spine * .038)
-                    + palette(hue + ringId * .12 + .38) * diagonal * panel * .07);
-
-            // D: dense crystalline mandala, with nested radial facets rather than wavy petals.
-            vec3 crystalInk = vec3(0.);
-            for (int i = 0; i < 4; i++) {
+            // Discrete motion echoes, oldest first. The newest body is solid and
+            // outlined; older stamps gradually shrink and fade along the orbit.
+            // Keeping the echoes geometric is intentional: no bloom or smearing.
+            for (int i = 0; i < 3; i++) {
                 float k = float(i);
-                float segmentAngle = TAU / (7. + 3. * k);
-                float alpha = angle + t * (.10 - k * .055) + k * .53;
-                float folded = mod(alpha + segmentAngle * .5, segmentAngle) - segmentAngle * .5;
-                vec2 v = vec2(r * cos(folded), r * sin(folded));
-                float sound = waveform(clamp(r * 1.8 + k * .06, 0., 1.));
-                float radius = (.12 + k * .125) * (1. + .11 * beat);
-                vec2 facet = rotate(v - vec2(radius, 0.), k * .34 + t * .055);
-                float petal = polygon(facet, 3. + mod(k, 3.), .066 + .009 * k + .013 * mid + .007 * sound);
-                float inner = polygon(rotate(facet, .65), 4., .034 + .004 * k);
-                float core = filled(inner, aa);
-                float ring = stroke(polygon(rotate(local, t * .045 + k * .4), 8., radius), aa * 2.8);
-                vec3 col = palette(hue + floor(alpha / segmentAngle) * .075 + k * .19);
-                crystalInk += col * (filled(petal, aa) * .058 + stroke(petal, aa * 2.3) * .105
-                    + ring * .036) + palette(hue + k * .2 + .36) * core * .10;
+                vec3 pigment = mix(wheel(hue + .08 + k * .247), vec3(.72), .095);
+                float radius = (.047 + .012 * k) * (1. + .22 * bass + .16 * beat);
+                float rounded = clamp(.07 + .50 * uScene.y + .20 * uScene.w * k, 0., .78);
+                for (int j = 15; j >= 0; j--) {
+                    float age = float(j) / 15.;
+                    float stepTime = (.095 + .045 * mid) * float(j);
+                    vec2 c = trajectory(t - stepTime, k, aspect, uStyle.x);
+                    float size = radius * (1. - .36 * age);
+                    float opacity = mix(.20, .96, pow(1. - age, .7));
+                    color = stamp(color, p, c, size, rounded,
+                                  (t - stepTime) * .24 + k, pigment, opacity, aa);
+                }
             }
-            ink += weights.w * crystalInk;
-
-            // Independent, fine-scale angular tracery links the major features.
-            // It is most visible with percussion and treble, not a permanent grid.
-            vec2 mesh = rotate(local, -.27 + t * .033) * (11. + 4. * uStyle.z);
-            vec2 m = fract(mesh) - .5;
-            float fine = stroke(m.x + m.y, .027 + .016 * high)
-                         * smoothstep(.20, .58, hash(floor(mesh)));
-            float cross = stroke(abs(m.x) + abs(m.y) - .29, .025);
-            float aperture = smoothstep(.08, .25, r) * (1. - smoothstep(.65, 1.25, r));
-            ink += palette(hue + .46 + r * .7) * (fine * .024 + cross * .018)
-                   * aperture * (.22 + high * 1.5 + beat * .55);
-
-            // A faint, large-scale color wash gives the field atmosphere
-            // without overwhelming the geometry or the dark negative space.
-            float wash = .5 + .5 * dot(normalize(vec2(.7, .3)), p / max(aspect, 1.));
-            ink += palette(hue + .21 + wash * .45) * .004 * (.25 + mid);
-            // Beat-driven angular ripple; deliberately restrained and never a constant waveform.
-            float shock = polygon(local, 8., .10 + (1. - beat) * .42);
-            ink += palette(hue + .50) * stroke(shock, aa * 2.5) * beat * .035;
-
-            ink *= .48 + energy * 1.55 + beat * .75;
-            float coreLight = smoothstep(.12, .30, max(ink.r, max(ink.g, ink.b)));
-            ink += vec3(coreLight * (.012 + high * .025));
-            vec3 result = history + (1. - history * .88) * ink * dt;
-            fragColor = vec4(clamp(result, 0., 1.), 1.);
+            fragColor = vec4(clamp(color, 0., 1.), 1.);
         }
         """;
 }
