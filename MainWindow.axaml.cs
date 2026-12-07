@@ -25,6 +25,12 @@ public partial class MainWindow : Window
     private readonly SoftwareModuleView _softwareModule = new() { MinHeight = 160, IsVisible = false };
     private readonly GoomModule[] _goomModules = { new(0), new(1), new(2), new(3) };
     private readonly SoftwareModuleView[] _goomViews;
+    private readonly SoftwareModuleView[] _kineticViews =
+    {
+        new(new KineticFieldModule(KineticFieldModule.Style.VectorBloom)) { MinHeight = 160, IsVisible = false },
+        new(new KineticFieldModule(KineticFieldModule.Style.Maelstrom)) { MinHeight = 160, IsVisible = false },
+        new(new KineticFieldModule(KineticFieldModule.Style.ChromaticTides)) { MinHeight = 160, IsVisible = false }
+    };
     private readonly RefractionView _refraction = new() { MinHeight = 160, IsVisible = false };
     private readonly TransmutationView _transmutation = new() { MinHeight = 160, IsVisible = false };
     private readonly EventHorizonView _eventHorizon = new() { MinHeight = 160, IsVisible = false };
@@ -74,7 +80,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600", "Vector Bloom", "Maelstrom", "Chromatic Tides" },
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -93,6 +99,8 @@ public partial class MainWindow : Window
                 _goomModules[i].SetEnabled(selected);
                 _goomViews[i].IsVisible = selected;
             }
+            for (int i = 0; i < _kineticViews.Length; i++)
+                _kineticViews[i].IsVisible = mode.SelectedIndex == 13 + i;
             if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible || mode.SelectedIndex >= 9) _gpuSelectedAt = Environment.TickCount64;
             _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
@@ -110,6 +118,9 @@ public partial class MainWindow : Window
                 7 => "Refraction — high-resolution stereo feedback",
                 8 => "Prism Weave — software module / GPU presentation",
                 9 or 10 or 11 or 12 => "Goom — audio-reactive software renderer",
+                13 => "Vector Bloom — kinetic geometric feedback",
+                14 => "Maelstrom — spiraling light currents",
+                15 => "Chromatic Tides — interwoven chromatic fields",
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -187,6 +198,12 @@ public partial class MainWindow : Window
             view.Margin = new Thickness(0, 14);
             layout.Children.Add(view);
         }
+        foreach (var view in _kineticViews)
+        {
+            Grid.SetRow(view, 1);
+            view.Margin = new Thickness(0, 14);
+            layout.Children.Add(view);
+        }
         layout.Children.Add(footer);
         Content = layout;
 
@@ -199,6 +216,7 @@ public partial class MainWindow : Window
             layout.Margin = new Thickness(24);
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
             foreach (var view in _goomViews) view.Margin = new Thickness(0, 14);
+            foreach (var view in _kineticViews) view.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
                 idleTimer.Start();
@@ -211,6 +229,7 @@ public partial class MainWindow : Window
             layout.Margin = new Thickness(0);
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
             foreach (var view in _goomViews) view.Margin = new Thickness(0);
+            foreach (var view in _kineticViews) view.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
@@ -302,6 +321,19 @@ public partial class MainWindow : Window
                     string error = view.ShaderError ?? "No frame received from Goom or OpenGL. Check Node.js and the Git submodule.";
                     mode.SelectedIndex = 1;
                     _gpuError = "Goom unavailable: " + error;
+                    _status.Text = _gpuError;
+                    break;
+                }
+            }
+            foreach (var view in _kineticViews)
+            {
+                if (!view.IsVisible) continue;
+                if (view.ShaderError != null ||
+                    (!view.HasRendered && Environment.TickCount64 - _gpuSelectedAt > 5000))
+                {
+                    string error = view.ShaderError ?? "OpenGL context did not initialize";
+                    mode.SelectedIndex = 1;
+                    _gpuError = "Kinetic visualization unavailable: " + error;
                     _status.Text = _gpuError;
                     break;
                 }
@@ -440,7 +472,7 @@ public partial class MainWindow : Window
         }
         if (_waveform.IsVisible)
             _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
-        if (_spectrum.IsVisible || _eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible)
+        if (_spectrum.IsVisible || _eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible || Array.Exists(_kineticViews, view => view.IsVisible))
             _spectrum.SetSamples(_displayLeft, _displayRight, active ? reading!.Rate : 0, _gain.Value);
         if (_eventHorizon.IsVisible)
         {
@@ -464,6 +496,12 @@ public partial class MainWindow : Window
             var energy = _spectrum.GetEnergy();
             _softwareModule.SetAudio(_displayLeft, _displayRight, _gain.Value,
                 energy.Bass, energy.Mid, energy.Treble);
+        }
+        foreach (var view in _kineticViews)
+        {
+            if (!view.IsVisible) continue;
+            var energy = _spectrum.GetEnergy();
+            view.SetAudio(_displayLeft, _displayRight, _gain.Value, energy.Bass, energy.Mid, energy.Treble);
         }
         foreach (var view in _goomViews)
             if (view.IsVisible)
