@@ -5,6 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.Layout;
+using Superluminal.Visualizations;
 using Superluminal.Audio;
 
 namespace Superluminal;
@@ -17,6 +19,12 @@ public partial class MainWindow : Window
     private readonly ProgressBar _right = new() { Maximum = 100, Height = 20 };
     private readonly TextBlock _status = new() { Text = "Waiting for audio...", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _format = new() { Text = "No samples yet" };
+    private readonly WaveformView _waveform = new() { MinHeight = 160 };
+    private readonly Slider _gain = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 140 };
+    private readonly object _sampleLock = new();
+    private readonly float[] _ringLeft = new float[2048], _ringRight = new float[2048];
+    private readonly float[] _displayLeft = new float[2048], _displayRight = new float[2048];
+    private int _writeIndex;
     private MeterReading? _latest;
     private string? _error;
     private sealed record MeterReading(float Left, float Right, double Rms, int Rate, int Channels, long Timestamp);
@@ -24,28 +32,84 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         AvaloniaXamlLoader.Load(this);
-        Width = 700;
-        Height = 360;
-        MinWidth = 360;
-        MinHeight = 320;
+        Width = 850;
+        Height = 580;
+        MinWidth = 460;
+        MinHeight = 470;
         Background = Brush.Parse("#101827");
         Foreground = Brush.Parse("#E5EEF8");
-        Content = new StackPanel
+
+        var diagnostics = new StackPanel
         {
-            Margin = new Thickness(32),
-            Spacing = 12,
+            IsVisible = false,
+            Spacing = 5,
             Children =
             {
-                new TextBlock { Text = "S U P E R L U M I N A L", FontSize = 26, FontWeight = FontWeight.Light, Foreground = Brush.Parse("#67E8F9") },
-                new TextBlock { Text = "System audio diagnostics" },
+                new TextBlock { Text = "System audio diagnostics", FontWeight = FontWeight.SemiBold },
                 new TextBlock { Text = "Left / first channel" },
                 _left,
                 new TextBlock { Text = "Right / second channel" },
                 _right,
-                _format,
-                _status
+                _format
             }
         };
+        var toggle = new Button { Content = "Show diagnostics" };
+        toggle.Click += (_, _) =>
+        {
+            diagnostics.IsVisible = !diagnostics.IsVisible;
+            toggle.Content = diagnostics.IsVisible ? "Hide diagnostics" : "Show diagnostics";
+        };
+        var header = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = "S U P E R L U M I N A L", FontSize = 26, FontWeight = FontWeight.Light, Foreground = Brush.Parse("#67E8F9") },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 12,
+                    Children =
+                    {
+                        new TextBlock { Text = "Stereo waveform", VerticalAlignment = VerticalAlignment.Center },
+                        toggle
+                    }
+                }
+            }
+        };
+        var footer = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 12,
+                    Children =
+                    {
+                        new TextBlock { Text = "Gain", VerticalAlignment = VerticalAlignment.Center },
+                        _gain,
+                        new TextBlock { Text = "Cyan: L   Purple: R", VerticalAlignment = VerticalAlignment.Center }
+                    }
+                },
+                _status,
+                diagnostics
+            }
+        };
+        var layout = new Grid
+        {
+            Margin = new Thickness(24),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto")
+        };
+        Grid.SetRow(header, 0);
+        Grid.SetRow(_waveform, 1);
+        Grid.SetRow(footer, 2);
+        _waveform.Margin = new Thickness(0, 14);
+        layout.Children.Add(header);
+        layout.Children.Add(_waveform);
+        layout.Children.Add(footer);
+        Content = layout;
         _timer.Tick += (_, _) => UpdateMeter();
         Opened += (_, _) => StartCapture();
         Closed += (_, _) =>
@@ -95,6 +159,15 @@ public partial class MainWindow : Window
             squares += (double)value * value;
         }
         if (frame.Channels == 1) right = left;
+        lock (_sampleLock)
+        {
+            for (int i = 0; i < frame.Samples.Length; i += frame.Channels)
+            {
+                _ringLeft[_writeIndex] = frame.Samples[i];
+                _ringRight[_writeIndex] = frame.Channels > 1 ? frame.Samples[i + 1] : frame.Samples[i];
+                _writeIndex = (_writeIndex + 1) % _ringLeft.Length;
+            }
+        }
         Volatile.Write(ref _latest, new MeterReading(left, right,
             Math.Sqrt(squares / Math.Max(1, frame.Samples.Length)),
             frame.SampleRate, frame.Channels, Environment.TickCount64));
@@ -105,6 +178,34 @@ public partial class MainWindow : Window
         var reading = Volatile.Read(ref _latest);
         var error = Volatile.Read(ref _error);
         bool active = error == null && reading != null && Environment.TickCount64 - reading.Timestamp < 250;
+        if (active)
+        {
+            lock (_sampleLock)
+            {
+                for (int i = 0; i < _displayLeft.Length; i++)
+                {
+                    int index = (_writeIndex + i) % _ringLeft.Length;
+                    _displayLeft[i] = _ringLeft[index];
+                    _displayRight[i] = _ringRight[index];
+                }
+            }
+        }
+        else
+        {
+            Array.Clear(_displayLeft);
+            Array.Clear(_displayRight);
+            lock (_sampleLock)
+            {
+                // Recheck freshness under the lock before clearing stale history.
+                var newest = Volatile.Read(ref _latest);
+                if (newest == null || Environment.TickCount64 - newest.Timestamp >= 250)
+                {
+                    Array.Clear(_ringLeft);
+                    Array.Clear(_ringRight);
+                }
+            }
+        }
+        _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
         _left.Value = active ? reading!.Left * 100 : 0;
         _right.Value = active ? reading!.Right * 100 : 0;
         if (reading != null)
