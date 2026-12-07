@@ -9,6 +9,7 @@ using Avalonia.Layout;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Superluminal.Visualizations;
+using Superluminal.Visualizations.Modules;
 using Superluminal.Audio;
 
 namespace Superluminal;
@@ -22,6 +23,8 @@ public partial class MainWindow : Window
     private readonly TextBlock _status = new() { Text = "Waiting for audio...", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _format = new() { Text = "No samples yet" };
     private readonly SoftwareModuleView _softwareModule = new() { MinHeight = 160, IsVisible = false };
+    private readonly GoomModule[] _goomModules = { new(0), new(1), new(2), new(3) };
+    private readonly SoftwareModuleView[] _goomViews;
     private readonly RefractionView _refraction = new() { MinHeight = 160, IsVisible = false };
     private readonly TransmutationView _transmutation = new() { MinHeight = 160, IsVisible = false };
     private readonly EventHorizonView _eventHorizon = new() { MinHeight = 160, IsVisible = false };
@@ -40,6 +43,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _goomViews = Array.ConvertAll(_goomModules, module => new SoftwareModuleView(module) { MinHeight = 160, IsVisible = false });
         AvaloniaXamlLoader.Load(this);
         Width = 850;
         Height = 580;
@@ -70,7 +74,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600" },
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -83,7 +87,13 @@ public partial class MainWindow : Window
             _transmutation.IsVisible = mode.SelectedIndex == 6;
             _refraction.IsVisible = mode.SelectedIndex == 7;
             _softwareModule.IsVisible = mode.SelectedIndex == 8;
-            if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible) _gpuSelectedAt = Environment.TickCount64;
+            for (int i = 0; i < _goomViews.Length; i++)
+            {
+                bool selected = mode.SelectedIndex == 9 + i;
+                _goomModules[i].SetEnabled(selected);
+                _goomViews[i].IsVisible = selected;
+            }
+            if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible || mode.SelectedIndex >= 9) _gpuSelectedAt = Environment.TickCount64;
             _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
             _spectrum.IsHorizon = mode.SelectedIndex == 3;
@@ -99,6 +109,7 @@ public partial class MainWindow : Window
                 6 => "Transmutation — recursive fluid feedback",
                 7 => "Refraction — high-resolution stereo feedback",
                 8 => "Prism Weave — software module / GPU presentation",
+                9 or 10 or 11 or 12 => "Goom — audio-reactive software renderer",
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -170,6 +181,12 @@ public partial class MainWindow : Window
         layout.Children.Add(_transmutation);
         layout.Children.Add(_refraction);
         layout.Children.Add(_softwareModule);
+        foreach (var view in _goomViews)
+        {
+            Grid.SetRow(view, 1);
+            view.Margin = new Thickness(0, 14);
+            layout.Children.Add(view);
+        }
         layout.Children.Add(footer);
         Content = layout;
 
@@ -181,6 +198,7 @@ public partial class MainWindow : Window
             header.IsVisible = footer.IsVisible = true;
             layout.Margin = new Thickness(24);
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
+            foreach (var view in _goomViews) view.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
                 idleTimer.Start();
@@ -192,6 +210,7 @@ public partial class MainWindow : Window
             header.IsVisible = footer.IsVisible = false;
             layout.Margin = new Thickness(0);
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
+            foreach (var view in _goomViews) view.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
@@ -273,6 +292,20 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) =>
         {
             UpdateMeter();
+            for (int i = 0; i < _goomViews.Length; i++)
+            {
+                var view = _goomViews[i];
+                if (!view.IsVisible) continue;
+                if (view.ShaderError != null ||
+                    ((!view.HasRendered || !_goomModules[i].HasFrame) && Environment.TickCount64 - _gpuSelectedAt > 10000))
+                {
+                    string error = view.ShaderError ?? "No frame received from Goom or OpenGL. Check Node.js and the Git submodule.";
+                    mode.SelectedIndex = 1;
+                    _gpuError = "Goom unavailable: " + error;
+                    _status.Text = _gpuError;
+                    break;
+                }
+            }
             if (_softwareModule.IsVisible &&
                 (_softwareModule.ShaderError != null ||
                  (!_softwareModule.HasRendered && Environment.TickCount64 - _gpuSelectedAt > 5000)))
@@ -314,6 +347,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _timer.Stop();
+            foreach (var module in _goomModules) module.Dispose();
             _capture?.Dispose();
             _capture = null;
         };
@@ -431,6 +465,9 @@ public partial class MainWindow : Window
             _softwareModule.SetAudio(_displayLeft, _displayRight, _gain.Value,
                 energy.Bass, energy.Mid, energy.Treble);
         }
+        foreach (var view in _goomViews)
+            if (view.IsVisible)
+                view.SetAudio(_displayLeft, _displayRight, _gain.Value, 0, 0, 0);
         _left.Value = active ? reading!.Left * 100 : 0;
         _right.Value = active ? reading!.Right * 100 : 0;
         if (reading != null)

@@ -1,0 +1,55 @@
+// Optional bridge to the upstream LGPL-2.1 Goom engine. No Microsoft DLLs,
+// proprietary visualization presets, font or credits assets are loaded.
+import { registerHooks } from 'node:module';
+import { existsSync, realpathSync } from 'node:fs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { endianness } from 'node:os';
+import path from 'node:path';
+
+const root = path.resolve(process.argv[2] ?? '');
+const preset = Number(process.argv[3] ?? '0');
+if (!Number.isInteger(preset) || preset < 0 || preset > 3) throw new Error('Invalid Goom preset');
+if (endianness() !== 'LE') throw new Error('Little-endian pixel transport required');
+const src = realpathSync(path.join(root, 'references', 'wmp-legacy-visualizers', 'visualizers', 'src'));
+const entry = path.join(src, 'goom', 'index.ts');
+if (!existsSync(entry)) throw new Error('Initialize the WMP legacy visualizers Git submodule first');
+
+// Node 24 handles TypeScript natively; upstream uses extensionless relative imports.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('.') && context.parentURL?.startsWith(pathToFileURL(src + path.sep).href)
+        && !path.extname(specifier)) {
+      const candidate = new URL(specifier + '.ts', context.parentURL);
+      if (existsSync(fileURLToPath(candidate))) return nextResolve(candidate.href, context);
+    }
+    return nextResolve(specifier, context);
+  }
+});
+
+const { Goom } = await import(pathToFileURL(entry).href);
+const engine = new Goom({ preset, seed: (Date.now() >>> 0), options: { showTitle: false } });
+const wave = [new Uint8Array(1024).fill(128), new Uint8Array(1024).fill(128)];
+const level = { wave, freq: [new Uint8Array(1024), new Uint8Array(1024)], state: 2, timeStamp: 0 };
+const packetSize = 1025;
+let pending = Buffer.alloc(0);
+
+// Input is state + 512 bytes left + 512 right. Output is a fixed-size packed RGB
+// surface. Stdout is reserved for binary frames; diagnostics use stderr.
+for await (const chunk of process.stdin) {
+  pending = Buffer.concat([pending, chunk]);
+  while (pending.length >= packetSize) {
+    const packet = pending.subarray(0, packetSize);
+    pending = pending.subarray(packetSize);
+    level.state = packet[0] === 2 ? 2 : 0;
+    wave[0].set(packet.subarray(1, 513), 0);
+    wave[1].set(packet.subarray(513, 1025), 0);
+    level.timeStamp += 333333;
+    const frame = engine.render(level);
+    if (!frame) throw new Error('Goom did not return a frame');
+    const bytes = Buffer.from(frame.px.buffer, frame.px.byteOffset, frame.px.byteLength);
+    if (!process.stdout.write(bytes)) await once(process.stdout, 'drain');
+  }
+}
+if (pending.length) throw new Error('Incomplete audio packet');
+

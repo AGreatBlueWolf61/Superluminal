@@ -1,0 +1,209 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+namespace Superluminal.Visualizations.Modules;
+
+// Runs the unmodified, separately licensed Goom renderer in an optional Node process.
+// Only the selected visualization has a worker; the UI never waits for a frame.
+public sealed class GoomModule : ISoftwareVisualization, IDisposable
+{
+    private readonly int _preset;
+    private readonly object _gate = new();
+    private Session? _session;
+    private bool _enabled;
+    public int Width { get; }
+    public int Height { get; }
+    public int[] Pixels { get; }
+    public bool HasFrame { get { lock (_gate) return _session?.HasFrame == true; } }
+
+    public GoomModule(int preset)
+    {
+        _preset = preset;
+        (Width, Height) = preset switch
+        {
+            0 => (320, 240), 1 => (480, 360), 2 => (600, 480), 3 => (800, 600),
+            _ => throw new ArgumentOutOfRangeException(nameof(preset))
+        };
+        Pixels = new int[Width * Height];
+    }
+
+    public void SetEnabled(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (_enabled == enabled) return;
+            _enabled = enabled;
+            if (!enabled) Stop();
+        }
+    }
+
+    public void Reset()
+    {
+        lock (_gate) Stop();
+    }
+
+    private void Stop()
+    {
+        _session?.Stop();
+        _session = null;
+    }
+
+    public void Dispose() => SetEnabled(false);
+
+    public void Render(ReadOnlySpan<float> left, ReadOnlySpan<float> right,
+        double gain, double bass, double mid, double treble, double seconds)
+    {
+        lock (_gate)
+        {
+            if (!_enabled) return;
+            if (_session == null)
+            {
+                Array.Clear(Pixels);
+                _session = new Session(_preset, Pixels.Length, FindRoot());
+            }
+            if (_session.Failure is string failure)
+                throw new InvalidOperationException(failure);
+
+            var packet = new byte[1025];
+            bool active = false;
+            for (int i = 0; i < 512; i++)
+            {
+                packet[1 + i] = Encode(left, i, gain, ref active);
+                packet[513 + i] = Encode(right, i, gain, ref active);
+            }
+            packet[0] = active ? (byte)2 : (byte)0;
+            _session.Enqueue(packet);
+            _session.CopyLatest(Pixels);
+        }
+    }
+
+    private static byte Encode(ReadOnlySpan<float> samples, int index, double gain, ref bool active)
+    {
+        int source = samples.Length - 512 + index;
+        float value = source >= 0 ? samples[source] : 0;
+        if (!float.IsFinite(value)) value = 0;
+        active |= Math.Abs(value) > 0.001f;
+        return (byte)Math.Clamp((int)Math.Round(128 + Math.Clamp(value * gain, -1, 1) * 127), 0, 255);
+    }
+
+    private static string FindRoot()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+        {
+            for (DirectoryInfo? dir = new(start); dir != null; dir = dir.Parent)
+            {
+                if (!File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", "goom-worker.mjs")))
+                    continue;
+                if (!File.Exists(Path.Combine(dir.FullName, "references", "wmp-legacy-visualizers",
+                    "visualizers", "src", "goom", "index.ts")))
+                    throw new InvalidOperationException("Goom source is missing. Run git submodule update --init --recursive.");
+                return dir.FullName;
+            }
+        }
+        throw new InvalidOperationException("Goom worker not found. Run from the Superluminal source checkout.");
+    }
+
+    private sealed class Session
+    {
+        private readonly Process _process;
+        private readonly CancellationTokenSource _cancel = new();
+        private readonly Channel<byte[]> _input = Channel.CreateBounded<byte[]>(
+            new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        private readonly object _frameGate = new();
+        private readonly int[] _latest;
+        private bool _hasFrame;
+        private string? _failure;
+        public string? Failure => Volatile.Read(ref _failure);
+        public bool HasFrame { get { lock (_frameGate) return _hasFrame; } }
+
+        public Session(int preset, int pixelCount, string root)
+        {
+            _latest = new int[pixelCount];
+            var info = new ProcessStartInfo("node")
+            {
+                UseShellExecute = false, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                CreateNoWindow = true, WorkingDirectory = root
+            };
+            info.ArgumentList.Add("--experimental-transform-types");
+            info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", "goom-worker.mjs"));
+            info.ArgumentList.Add(root);
+            info.ArgumentList.Add(preset.ToString(CultureInfo.InvariantCulture));
+            try { _process = Process.Start(info) ?? throw new InvalidOperationException("Node did not start."); }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("Goom requires Node.js 24+ on PATH. " + ex.Message, ex);
+            }
+            _ = Task.Run(RunAsync);
+        }
+
+        public void Enqueue(byte[] packet) => _input.Writer.TryWrite(packet);
+
+        public void CopyLatest(int[] destination)
+        {
+            lock (_frameGate)
+                if (_hasFrame) Array.Copy(_latest, destination, _latest.Length);
+        }
+
+        private async Task RunAsync()
+        {
+            var token = _cancel.Token;
+            var bytes = new byte[_latest.Length * 4];
+            Task<string>? stderr = null;
+            try
+            {
+                stderr = _process.StandardError.ReadToEndAsync();
+                var input = _process.StandardInput.BaseStream;
+                var output = _process.StandardOutput.BaseStream;
+                await foreach (var packet in _input.Reader.ReadAllAsync(token))
+                {
+                    await input.WriteAsync(packet.AsMemory(), token);
+                    await input.FlushAsync(token);
+                    await output.ReadExactlyAsync(bytes.AsMemory(), token);
+                    lock (_frameGate)
+                    {
+                        Buffer.BlockCopy(bytes, 0, _latest, 0, bytes.Length);
+                        _hasFrame = true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    string details = "";
+                    if (stderr != null)
+                    {
+                        try { details = await stderr.WaitAsync(TimeSpan.FromSeconds(1)); }
+                        catch { }
+                    }
+                    if (details.Length > 700) details = details[..700];
+                    Volatile.Write(ref _failure, "Goom worker stopped: " + ex.Message + " " + details.Trim());
+                }
+            }
+            finally
+            {
+                Kill();
+                _process.Dispose();
+            }
+        }
+
+        private void Kill()
+        {
+            try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+            catch { }
+        }
+
+        public void Stop()
+        {
+            _input.Writer.TryComplete();
+            _cancel.Cancel();
+            Kill();
+        }
+    }
+}
