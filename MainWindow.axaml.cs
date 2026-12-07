@@ -386,6 +386,7 @@ public partial class MainWindow : Window
         if (_transmutation.IsVisible)
         {
             var energy = _spectrum.GetEnergy();
+            _transmutation.SetWaveform(_displayLeft, _displayRight, _gain.Value);
             _transmutation.SetEnergy(energy.Bass, energy.Mid, energy.Treble);
         }
         _left.Value = active ? reading!.Left * 100 : 0;
