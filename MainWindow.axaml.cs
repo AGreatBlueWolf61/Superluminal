@@ -23,7 +23,7 @@ public partial class MainWindow : Window
     private readonly TextBlock _format = new() { Text = "No samples yet" };
     private readonly SpectrumView _spectrum = new() { MinHeight = 160, IsVisible = false };
     private readonly WaveformView _waveform = new() { MinHeight = 160 };
-    private readonly Slider _gain = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 140 };
+    private readonly Slider _gain = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 280 };
     private readonly object _sampleLock = new();
     private readonly float[] _ringLeft = new float[2048], _ringRight = new float[2048];
     private readonly float[] _displayLeft = new float[2048], _displayRight = new float[2048];
@@ -87,23 +87,19 @@ public partial class MainWindow : Window
             };
         };
         var autoHide = new CheckBox { Content = "Auto-hide interface", IsChecked = false };
-        var preferencesFlyout = new Flyout
+        var cycle = new CheckBox { Content = "Cycle visualizations automatically", IsChecked = false };
+        var cycleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        cycleTimer.Tick += (_, _) =>
         {
-            Content = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new TextBlock { Text = "Preferences", FontWeight = FontWeight.SemiBold },
-                    autoHide,
-                    new TextBlock { Text = "Hide controls after 3 seconds of inactivity." },
-                    new TextBlock { Text = "Left / Right: cycle visualizations" },
-                    new TextBlock { Text = "Up / Down: adjust sensitivity" },
-                    new TextBlock { Text = "Space: random visualization" }
-                }
-            }
+            if (mode.ItemCount > 1 && !mode.IsDropDownOpen)
+                mode.SelectedIndex = (mode.SelectedIndex + 1) % mode.ItemCount;
         };
-        var preferences = new Button { Content = "Preferences", Flyout = preferencesFlyout };
+        cycle.IsCheckedChanged += (_, _) =>
+        {
+            if (cycle.IsChecked == true) cycleTimer.Start();
+            else cycleTimer.Stop();
+        };
+        var preferences = new Button { Content = "Preferences" };
         var header = new StackPanel
         {
             Spacing = 8,
@@ -116,7 +112,6 @@ public partial class MainWindow : Window
                     Spacing = 12,
                     Children =
                     {
-                        mode,
                         toggle,
                         preferences
                     }
@@ -128,17 +123,7 @@ public partial class MainWindow : Window
             Spacing = 8,
             Children =
             {
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 12,
-                    Children =
-                    {
-                        new TextBlock { Text = "Gain", VerticalAlignment = VerticalAlignment.Center },
-                        _gain,
-                        legend
-                    }
-                },
+                legend,
                 _status,
                 diagnostics
             }
@@ -161,6 +146,7 @@ public partial class MainWindow : Window
         Content = layout;
 
         var idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        Window? preferencesWindow = null;
         bool preferencesOpen = false;
         void ShowInterface()
         {
@@ -180,40 +166,82 @@ public partial class MainWindow : Window
             _waveform.Margin = _spectrum.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
-        preferencesFlyout.Opened += (_, _) => { preferencesOpen = true; ShowInterface(); };
-        preferencesFlyout.Closed += (_, _) => { preferencesOpen = false; ShowInterface(); };
+        var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
+        _gain.ValueChanged += (_, _) => sensitivityValue.Text = $"Sensitivity: {_gain.Value:0.0}×";
+        var settingsPanel = new StackPanel
+        {
+            Margin = new Thickness(24),
+            Spacing = 12,
+            Children =
+            {
+                new TextBlock { Text = "Visualization", FontWeight = FontWeight.SemiBold },
+                mode,
+                cycle,
+                new TextBlock { Text = "Changes preset every 30 seconds." },
+                sensitivityValue,
+                _gain,
+                autoHide,
+                new TextBlock { Text = "Hide interface after 3 seconds. Move the mouse to restore it.", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = "F: Enter fullscreen  •  Esc: Exit fullscreen", TextWrapping = TextWrapping.Wrap }
+            }
+        };
+        preferences.Click += (_, _) =>
+        {
+            if (preferencesWindow != null)
+            {
+                preferencesWindow.Activate();
+                return;
+            }
+            var popup = new Window
+            {
+                Title = "Superluminal Preferences",
+                Width = 420,
+                Height = 460,
+                MinWidth = 360,
+                MinHeight = 380,
+                Background = Brush.Parse("#101827"),
+                Foreground = Brush.Parse("#E5EEF8"),
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = new ScrollViewer { Content = settingsPanel }
+            };
+            preferencesWindow = popup;
+            preferencesOpen = true;
+            ShowInterface();
+            popup.Closed += (_, _) =>
+            {
+                if (popup.Content is ScrollViewer scroll) scroll.Content = null;
+                popup.Content = null;
+                preferencesWindow = null;
+                preferencesOpen = false;
+                ShowInterface();
+            };
+            popup.Show(this);
+        };
         mode.DropDownClosed += (_, _) => ShowInterface();
         AddHandler(PointerMovedEvent, (_, _) => ShowInterface(), RoutingStrategies.Tunnel, true);
         AddHandler(PointerPressedEvent, (_, _) => ShowInterface(), RoutingStrategies.Tunnel, true);
+        var previousWindowState = WindowState.Normal;
         AddHandler(KeyDownEvent, (_, e) =>
         {
-            if (preferencesOpen || mode.IsDropDownOpen || e.KeyModifiers != KeyModifiers.None) return;
-            int count = mode.ItemCount;
-            int current = mode.SelectedIndex;
-            switch (e.Key)
+            if (e.KeyModifiers != KeyModifiers.None) return;
+            if (e.Key == Key.F && WindowState != WindowState.FullScreen)
             {
-                case Key.Left:
-                    if (count > 0) mode.SelectedIndex = (current + count - 1) % count;
-                    break;
-                case Key.Right:
-                    if (count > 0) mode.SelectedIndex = (current + 1) % count;
-                    break;
-                case Key.Up:
-                    _gain.Value = Math.Min(_gain.Maximum, _gain.Value + .5);
-                    break;
-                case Key.Down:
-                    _gain.Value = Math.Max(_gain.Minimum, _gain.Value - .5);
-                    break;
-                case Key.Space:
-                    if (count > 1) mode.SelectedIndex = (current + Random.Shared.Next(1, count)) % count;
-                    break;
-                default:
-                    return;
+                previousWindowState = WindowState;
+                WindowState = WindowState.FullScreen;
             }
+            else if (e.Key == Key.Escape && WindowState == WindowState.FullScreen)
+            {
+                WindowState = previousWindowState;
+            }
+            else return;
             e.Handled = true;
             ShowInterface();
         }, RoutingStrategies.Tunnel, true);
-        Closed += (_, _) => idleTimer.Stop();
+        Closed += (_, _) =>
+        {
+            idleTimer.Stop();
+            cycleTimer.Stop();
+        };
         _timer.Tick += (_, _) => UpdateMeter();
         Opened += (_, _) => StartCapture();
         Closed += (_, _) =>
