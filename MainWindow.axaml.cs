@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula" },
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -70,15 +70,17 @@ public partial class MainWindow : Window
         mode.SelectionChanged += (_, _) =>
         {
             _waveform.IsVisible = mode.SelectedIndex == 0;
-            _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3;
+            _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
             _spectrum.IsHorizon = mode.SelectedIndex == 3;
+            _spectrum.IsNebula = mode.SelectedIndex == 4;
             _spectrum.InvalidateVisual();
             legend.Text = mode.SelectedIndex switch
             {
                 1 => "20 Hz — 20 kHz (or Nyquist)",
                 2 => "Pulsar — radial spectrum",
                 3 => "Horizon — spectral landscape",
+                4 => "Nebula — cosmic particle field",
                 _ => "Cyan: L   Purple: R"
             };
         };
