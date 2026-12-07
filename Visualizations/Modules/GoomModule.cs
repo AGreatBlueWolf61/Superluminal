@@ -8,11 +8,13 @@ using System.Threading.Tasks;
 
 namespace Superluminal.Visualizations.Modules;
 
-// Runs the unmodified, separately licensed Goom renderer in an optional Node process.
 // Only the selected visualization has a worker; the UI never waits for a frame.
-public sealed class GoomModule : ISoftwareVisualization, IDisposable
+public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposable
 {
     private readonly int _preset;
+    private readonly bool _scripted;
+    private readonly string _worker;
+    private readonly int _sampleCount;
     private readonly object _gate = new();
     private Session? _session;
     private bool _enabled;
@@ -21,14 +23,14 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
     public int[] Pixels { get; }
     public bool HasFrame { get { lock (_gate) return _session?.HasFrame == true; } }
 
-    public GoomModule(int preset)
+    protected ExternalSoftwareModule(int preset, int width, int height, bool scripted)
     {
         _preset = preset;
-        (Width, Height) = preset switch
-        {
-            0 => (320, 240), 1 => (480, 360), 2 => (600, 480), 3 => (800, 600),
-            _ => throw new ArgumentOutOfRangeException(nameof(preset))
-        };
+        _scripted = scripted;
+        _worker = scripted ? "scripted-worker.mjs" : "goom-worker.mjs";
+        _sampleCount = scripted ? 1024 : 512;
+        Width = width;
+        Height = height;
         Pixels = new int[Width * Height];
     }
 
@@ -64,17 +66,17 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
             if (_session == null)
             {
                 Array.Clear(Pixels);
-                _session = new Session(_preset, Pixels.Length, FindRoot());
+                _session = new Session(_preset, Pixels.Length, FindRoot(), _worker);
             }
             if (_session.Failure is string failure)
                 throw new InvalidOperationException(failure);
 
-            var packet = new byte[1025];
+            var packet = new byte[1 + 2 * _sampleCount];
             bool active = false;
-            for (int i = 0; i < 512; i++)
+            for (int i = 0; i < _sampleCount; i++)
             {
                 packet[1 + i] = Encode(left, i, gain, ref active);
-                packet[513 + i] = Encode(right, i, gain, ref active);
+                packet[1 + _sampleCount + i] = Encode(right, i, gain, ref active);
             }
             packet[0] = active ? (byte)2 : (byte)0;
             _session.Enqueue(packet);
@@ -82,30 +84,32 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
         }
     }
 
-    private static byte Encode(ReadOnlySpan<float> samples, int index, double gain, ref bool active)
+    private byte Encode(ReadOnlySpan<float> samples, int index, double gain, ref bool active)
     {
-        int source = samples.Length - 512 + index;
+        int source = samples.Length - _sampleCount + index;
         float value = source >= 0 ? samples[source] : 0;
         if (!float.IsFinite(value)) value = 0;
         active |= Math.Abs(value) > 0.001f;
         return (byte)Math.Clamp((int)Math.Round(128 + Math.Clamp(value * gain, -1, 1) * 127), 0, 255);
     }
 
-    private static string FindRoot()
+    private string FindRoot()
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
             for (DirectoryInfo? dir = new(start); dir != null; dir = dir.Parent)
             {
-                if (!File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", "goom-worker.mjs")))
+                if (!File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", _worker)))
                     continue;
                 if (!File.Exists(Path.Combine(dir.FullName, "references", "wmp-legacy-visualizers",
-                    "visualizers", "src", "goom", "index.ts")))
-                    throw new InvalidOperationException("Goom source is missing. Run git submodule update --init --recursive.");
+                    "visualizers", "src", _scripted ? "twistedpixel" : "goom", "index.ts")))
+                    throw new InvalidOperationException("Renderer source is missing. Run git submodule update --init --recursive.");
+                if (_scripted && !File.Exists(Path.Combine(dir.FullName, "Visualizations", "Modules", "node_modules", "typescript", "package.json")))
+                    throw new InvalidOperationException("Scripted presets require TypeScript. Run npm ci --prefix Visualizations/Modules.");
                 return dir.FullName;
             }
         }
-        throw new InvalidOperationException("Goom worker not found. Run from the Superluminal source checkout.");
+        throw new InvalidOperationException("Renderer worker not found. Run from the Superluminal source checkout.");
     }
 
     private sealed class Session
@@ -121,7 +125,7 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
         public string? Failure => Volatile.Read(ref _failure);
         public bool HasFrame { get { lock (_frameGate) return _hasFrame; } }
 
-        public Session(int preset, int pixelCount, string root)
+        public Session(int preset, int pixelCount, string root, string worker)
         {
             _latest = new int[pixelCount];
             var info = new ProcessStartInfo("node")
@@ -130,13 +134,13 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 CreateNoWindow = true, WorkingDirectory = root
             };
-            info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", "goom-worker.mjs"));
+            info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", worker));
             info.ArgumentList.Add(root);
             info.ArgumentList.Add(preset.ToString(CultureInfo.InvariantCulture));
             try { _process = Process.Start(info) ?? throw new InvalidOperationException("Node did not start."); }
             catch (Exception ex)
             {
-                throw new InvalidOperationException("Goom requires Node.js 24+ on PATH. " + ex.Message, ex);
+                throw new InvalidOperationException("Renderer requires Node.js 24+ on PATH. " + ex.Message, ex);
             }
             _ = Task.Run(RunAsync);
         }
@@ -182,7 +186,7 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
                         catch { }
                     }
                     if (details.Length > 700) details = details[..700];
-                    Volatile.Write(ref _failure, "Goom worker stopped: " + ex.Message + " " + details.Trim());
+                    Volatile.Write(ref _failure, "Renderer worker stopped: " + ex.Message + " " + details.Trim());
                 }
             }
             finally
@@ -204,5 +208,23 @@ public sealed class GoomModule : ISoftwareVisualization, IDisposable
             _cancel.Cancel();
             Kill();
         }
+    }
+}
+
+public sealed class GoomModule : ExternalSoftwareModule
+{
+    public GoomModule(int preset) : base(preset,
+        preset switch { 0 => 320, 1 => 480, 2 => 600, 3 => 800, _ => throw new ArgumentOutOfRangeException(nameof(preset)) },
+        preset switch { 0 => 240, 1 => 360, 2 => 480, 3 => 600, _ => throw new ArgumentOutOfRangeException(nameof(preset)) },
+        false) { }
+}
+
+// These are the upstream project's own MIT-licensed scripts, not the
+// proprietary TwistedPixel preset collection.
+public sealed class ScriptedPresetModule : ExternalSoftwareModule
+{
+    public ScriptedPresetModule(int preset) : base(preset, 320, 240, true)
+    {
+        if ((uint)preset >= 12) throw new ArgumentOutOfRangeException(nameof(preset));
     }
 }

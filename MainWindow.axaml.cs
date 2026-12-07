@@ -25,6 +25,8 @@ public partial class MainWindow : Window
     private readonly SoftwareModuleView _softwareModule = new() { MinHeight = 160, IsVisible = false };
     private readonly GoomModule[] _goomModules = { new(0), new(1), new(2), new(3) };
     private readonly SoftwareModuleView[] _goomViews;
+    private readonly ScriptedPresetModule[] _scriptedModules = Array.ConvertAll(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }, i => new ScriptedPresetModule(i));
+    private readonly SoftwareModuleView[] _scriptedViews;
     private readonly SoftwareModuleView[] _kineticViews =
     {
         new(new KineticFieldModule(KineticFieldModule.Style.VectorBloom)) { MinHeight = 160, IsVisible = false },
@@ -49,6 +51,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _scriptedViews = Array.ConvertAll(_scriptedModules, module => new SoftwareModuleView(module) { MinHeight = 160, IsVisible = false });
         _goomViews = Array.ConvertAll(_goomModules, module => new SoftwareModuleView(module) { MinHeight = 160, IsVisible = false });
         AvaloniaXamlLoader.Load(this);
         Width = 850;
@@ -80,7 +83,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600", "Vector Bloom", "Maelstrom", "Chromatic Tides" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600", "Vector Bloom", "Maelstrom", "Chromatic Tides", "Scripted — Aurora Fold", "Scripted — Copper Loom", "Scripted — Ember Drift", "Scripted — Glass Orchid", "Scripted — Moth Lantern", "Scripted — Night Ferry", "Scripted — Pollen Storm", "Scripted — Prism Tunnel", "Scripted — Quartz Bloom", "Scripted — Signal Garden", "Scripted — Tidal Lattice", "Scripted — Velvet Pulse" },
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -101,6 +104,12 @@ public partial class MainWindow : Window
             }
             for (int i = 0; i < _kineticViews.Length; i++)
                 _kineticViews[i].IsVisible = mode.SelectedIndex == 13 + i;
+            for (int i = 0; i < _scriptedViews.Length; i++)
+            {
+                bool selected = mode.SelectedIndex == 16 + i;
+                _scriptedModules[i].SetEnabled(selected);
+                _scriptedViews[i].IsVisible = selected;
+            }
             if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible || mode.SelectedIndex >= 9) _gpuSelectedAt = Environment.TickCount64;
             _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
@@ -121,6 +130,7 @@ public partial class MainWindow : Window
                 13 => "Vector Bloom — kinetic geometric feedback",
                 14 => "Maelstrom — spiraling light currents",
                 15 => "Chromatic Tides — interwoven chromatic fields",
+                >= 16 and <= 27 => "Original scripted preset — TwistedPixel engine",
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -204,6 +214,12 @@ public partial class MainWindow : Window
             view.Margin = new Thickness(0, 14);
             layout.Children.Add(view);
         }
+        foreach (var view in _scriptedViews)
+        {
+            Grid.SetRow(view, 1);
+            view.Margin = new Thickness(0, 14);
+            layout.Children.Add(view);
+        }
         layout.Children.Add(footer);
         Content = layout;
 
@@ -217,6 +233,7 @@ public partial class MainWindow : Window
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
             foreach (var view in _goomViews) view.Margin = new Thickness(0, 14);
             foreach (var view in _kineticViews) view.Margin = new Thickness(0, 14);
+            foreach (var view in _scriptedViews) view.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
                 idleTimer.Start();
@@ -230,6 +247,7 @@ public partial class MainWindow : Window
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
             foreach (var view in _goomViews) view.Margin = new Thickness(0);
             foreach (var view in _kineticViews) view.Margin = new Thickness(0);
+            foreach (var view in _scriptedViews) view.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
@@ -325,6 +343,20 @@ public partial class MainWindow : Window
                     break;
                 }
             }
+            for (int i = 0; i < _scriptedViews.Length; i++)
+            {
+                var view = _scriptedViews[i];
+                if (!view.IsVisible) continue;
+                if (view.ShaderError != null ||
+                    ((!view.HasRendered || !_scriptedModules[i].HasFrame) && Environment.TickCount64 - _gpuSelectedAt > 15000))
+                {
+                    string error = view.ShaderError ?? "Scripted renderer did not produce a frame. Check Node.js and npm setup.";
+                    mode.SelectedIndex = 1;
+                    _gpuError = "Scripted preset unavailable: " + error;
+                    _status.Text = _gpuError;
+                    break;
+                }
+            }
             foreach (var view in _kineticViews)
             {
                 if (!view.IsVisible) continue;
@@ -380,6 +412,7 @@ public partial class MainWindow : Window
         {
             _timer.Stop();
             foreach (var module in _goomModules) module.Dispose();
+            foreach (var module in _scriptedModules) module.Dispose();
             _capture?.Dispose();
             _capture = null;
         };
@@ -503,6 +536,9 @@ public partial class MainWindow : Window
             var energy = _spectrum.GetEnergy();
             view.SetAudio(_displayLeft, _displayRight, _gain.Value, energy.Bass, energy.Mid, energy.Treble);
         }
+        foreach (var view in _scriptedViews)
+            if (view.IsVisible)
+                view.SetAudio(_displayLeft, _displayRight, _gain.Value, 0, 0, 0);
         foreach (var view in _goomViews)
             if (view.IsVisible)
                 view.SetAudio(_displayLeft, _displayRight, _gain.Value, 0, 0, 0);
