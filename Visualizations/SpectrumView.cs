@@ -15,6 +15,12 @@ public sealed class SpectrumView : Control
     private readonly IBrush[] _colors = new IBrush[Bands];
     private static readonly IBrush Background = Brush.Parse("#080D18");
     public bool IsRadial { get; set; }
+    public bool IsHorizon { get; set; }
+    private const int Depth = 32;
+    private readonly double[][] _history = new double[Depth][];
+    private readonly Pen[] _terrainPens = new Pen[Depth];
+    private readonly Pen[] _depthPens = new Pen[Depth];
+    private int _historyHead;
     private readonly Pen[] _rays = new Pen[Bands], _glow = new Pen[Bands];
     private readonly (double X, double Y, double Phase)[] _stars = new (double, double, double)[110];
     private static readonly IBrush Star = Brush.Parse("#8BAAC8");
@@ -25,6 +31,15 @@ public sealed class SpectrumView : Control
 
     public SpectrumView()
     {
+        for (int i = 0; i < Depth; i++)
+        {
+            _history[i] = new double[Bands];
+            double t = i / (double)(Depth - 1);
+            _terrainPens[i] = new Pen(new SolidColorBrush(Color.FromArgb(
+                (byte)(65 + 190 * t), (byte)(175 - 100 * t), (byte)(75 + 155 * t), 255)), 1 + t);
+            _depthPens[i] = new Pen(new SolidColorBrush(Color.FromArgb(
+                (byte)(25 + 65 * t), 105, 130, 245)), 1);
+        }
         var random = new Random(61);
         for (int i = 0; i < _stars.Length; i++)
             _stars[i] = (random.NextDouble(), random.NextDouble(), random.NextDouble() * Math.PI * 2);
@@ -74,6 +89,16 @@ public sealed class SpectrumView : Control
         for (int i = 0; i < 12; i++) bass += _levels[i] / 12;
         _bass += (bass - _bass) * (bass > _bass ? .35 : .12);
         if (IsRadial) _angle = (_angle + .012 + .025 * _bass) % (2 * Math.PI);
+        if (IsHorizon)
+        {
+            Array.Copy(_levels, _history[_historyHead], Bands);
+            _historyHead = (_historyHead + 1) % Depth;
+        }
+        else
+        {
+            foreach (var row in _history) Array.Clear(row);
+            _historyHead = 0;
+        }
         InvalidateVisual();
     }
 
@@ -83,6 +108,11 @@ public sealed class SpectrumView : Control
         double w = Bounds.Width, h = Bounds.Height;
         if (w <= 0 || h <= 0) return;
         context.DrawRectangle(Background, null, new Rect(0, 0, w, h));
+        if (IsHorizon)
+        {
+            RenderHorizon(context, w, h);
+            return;
+        }
         if (IsRadial)
         {
             RenderPulsar(context, w, h);
@@ -130,5 +160,35 @@ public sealed class SpectrumView : Control
                     new Point(center.X + Math.Cos(theta) * particleRadius, center.Y + Math.Sin(theta) * particleRadius),
                     1 + 2 * _levels[band], 1 + 2 * _levels[band]);
         }
+    }
+    private void RenderHorizon(DrawingContext context, double w, double h)
+    {
+        using var clip = context.PushClip(new Rect(0, 0, w, h));
+        double horizon = h * .25;
+        context.DrawLine(Orbit, new Point(0, horizon), new Point(w, horizon));
+        for (int z = 0; z < Depth; z++)
+        {
+            var row = _history[(_historyHead + z) % Depth];
+            double t = z / (double)(Depth - 1);
+            for (int b = 0; b < Bands; b++)
+            {
+                Point p = TerrainPoint(w, h, t, b, row[b]);
+                if (b > 0)
+                    context.DrawLine(_terrainPens[z], TerrainPoint(w, h, t, b - 1, row[b - 1]), p);
+                if (z > 0 && b % 3 == 0)
+                {
+                    var previous = _history[(_historyHead + z - 1) % Depth];
+                    context.DrawLine(_depthPens[z], TerrainPoint(w, h, (z - 1.0) / (Depth - 1), b, previous[b]), p);
+                }
+            }
+        }
+    }
+
+    private static Point TerrainPoint(double w, double h, double t, int band, double level)
+    {
+        double perspective = .18 + .82 * t * t;
+        double x = w / 2 + (band / (double)(Bands - 1) - .5) * w * .96 * perspective;
+        double y = h * (.25 + .64 * t * t) - level * h * .36 * perspective;
+        return new Point(x, y);
     }
 }
