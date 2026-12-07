@@ -221,16 +221,6 @@ public sealed class GoomModule : ExternalSoftwareModule
         "goom-worker.mjs", "goom/index.ts", 512, false) { }
 }
 
-// These are the upstream project's own MIT-licensed scripts, not the
-// proprietary TwistedPixel preset collection.
-public sealed class ScriptedPresetModule : ExternalSoftwareModule
-{
-    public ScriptedPresetModule(int preset) : base(preset, 320, 240, "scripted-worker.mjs", "twistedpixel/index.ts", 1024, true)
-    {
-        if ((uint)preset >= 12) throw new ArgumentOutOfRangeException(nameof(preset));
-    }
-}
-
 public sealed class AlchemyStudioModule : ExternalSoftwareModule
 {
     public AlchemyStudioModule() : base(0, 480, 300, "alchemy-studio-worker.mjs", "alchemy.ts", 1024, true) { }
