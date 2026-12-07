@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
@@ -18,6 +19,11 @@ namespace Superluminal;
 public partial class MainWindow : Window
 {
     private IAudioCapture? _capture;
+    private int _captureGeneration;
+    private bool _closed;
+    private bool _switchingAudio;
+    private string _sourceLabel = "System audio (default output)";
+    private readonly TextBlock _sourceStatus = new() { Text = "Current source: System audio (default output)", TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly ProgressBar _left = new() { Maximum = 100, Height = 20 };
     private readonly ProgressBar _right = new() { Maximum = 100, Height = 20 };
@@ -287,12 +293,87 @@ public partial class MainWindow : Window
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
         _gain.ValueChanged += (_, _) => sensitivityValue.Text = $"Sensitivity: {_gain.Value:0.0}×";
+        var sourceMode = new ComboBox
+        {
+            ItemsSource = new[] { "System audio (default output)", "Only selected application", "All audio except selected application" },
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var applications = new ComboBox { PlaceholderText = "Select an application", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var refreshApps = new Button { Content = "Refresh applications" };
+        var applyAudio = new Button { Content = "Apply audio source" };
+        var sourceHint = new TextBlock
+        {
+            Text = "Application filtering includes the selected process and its children. Browser audio is grouped by process tree. Windows 11 required for filtering.",
+            TextWrapping = TextWrapping.Wrap
+        };
+        void UpdateAudioControls()
+        {
+            bool windows = OperatingSystem.IsWindows();
+            bool filtering = windows && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
+            sourceMode.IsEnabled = windows && !_switchingAudio;
+            applications.IsEnabled = refreshApps.IsEnabled = filtering && sourceMode.SelectedIndex > 0 && !_switchingAudio;
+            applyAudio.IsEnabled = windows && !_switchingAudio &&
+                (sourceMode.SelectedIndex == 0 || (filtering && applications.SelectedItem is AudioApplication));
+            sourceHint.Text = !windows ? "Audio source capture on Linux is planned." :
+                !filtering ? "Application filtering requires Windows 11 or Windows Server build 20348+." :
+                "Select an application and Apply. Audio sessions are listed first. Filtering covers its process tree, not individual browser tabs.";
+        }
+        void RefreshApplications()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            string? refreshError = null;
+            try
+            {
+                var previous = applications.SelectedItem as AudioApplication;
+                var list = WindowsAudioApplications.List();
+                applications.ItemsSource = list;
+                applications.SelectedItem = previous == null ? null : list.FirstOrDefault(a =>
+                    a.ProcessId == previous.ProcessId && a.StartTimeUtc == previous.StartTimeUtc);
+                if (list.Length == 0) refreshError = "No running applications found.";
+            }
+            catch (Exception ex)
+            {
+                applications.ItemsSource = Array.Empty<AudioApplication>();
+                applications.SelectedIndex = -1;
+                refreshError = "Could not refresh applications: " + ex.Message;
+            }
+            UpdateAudioControls();
+            if (refreshError != null) sourceHint.Text = refreshError;
+        }
+        sourceMode.SelectionChanged += (_, _) =>
+        {
+            UpdateAudioControls();
+            if (sourceMode.SelectedIndex > 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+                RefreshApplications();
+        };
+        applications.SelectionChanged += (_, _) => UpdateAudioControls();
+        refreshApps.Click += (_, _) => RefreshApplications();
+        applyAudio.Click += async (_, _) =>
+        {
+            if (_switchingAudio || sourceMode.SelectedIndex < 0) return;
+            var selectedMode = (AudioSourceMode)sourceMode.SelectedIndex;
+            var selectedApp = applications.SelectedItem as AudioApplication;
+            if (selectedMode != AudioSourceMode.System && selectedApp == null) return;
+            _switchingAudio = true;
+            UpdateAudioControls();
+            try { await StartCaptureAsync(selectedMode, selectedApp); }
+            finally { _switchingAudio = false; UpdateAudioControls(); }
+        };
+        UpdateAudioControls();
         var settingsPanel = new StackPanel
         {
             Margin = new Thickness(24),
             Spacing = 12,
             Children =
             {
+                new TextBlock { Text = "Audio source", FontWeight = FontWeight.SemiBold },
+                sourceMode,
+                applications,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { refreshApps, applyAudio } },
+                _sourceStatus,
+                sourceHint,
+                new Separator(),
                 new TextBlock { Text = "Visualization", FontWeight = FontWeight.SemiBold },
                 mode,
                 cycle,
@@ -315,7 +396,7 @@ public partial class MainWindow : Window
             {
                 Title = "Superluminal Preferences",
                 Width = 560,
-                Height = 460,
+                Height = 680,
                 MinWidth = 360,
                 MinHeight = 380,
                 Background = Brush.Parse("#101827"),
@@ -460,44 +541,89 @@ public partial class MainWindow : Window
                 _status.Text = _gpuError;
             }
         };
-        Opened += (_, _) => StartCapture();
+        Opened += async (_, _) =>
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                _status.Text = "System audio capture on Linux is planned.";
+                return;
+            }
+            _timer.Start();
+            _switchingAudio = true;
+            UpdateAudioControls();
+            try { await StartCaptureAsync(AudioSourceMode.System, null); }
+            finally { _switchingAudio = false; UpdateAudioControls(); }
+        };
         Closed += (_, _) =>
         {
             _timer.Stop();
             foreach (var module in _goomModules) module.Dispose();
             _alchemyStudioModule.Dispose();
             _legacyModule.Dispose();
-            _capture?.Dispose();
-            _capture = null;
+            _closed = true;
+            StopCapture();
         };
     }
 
-    private void StartCapture()
+    private void StopCapture()
     {
-        if (!OperatingSystem.IsWindows())
+        lock (_sampleLock)
         {
-            _status.Text = "System audio capture on Linux is planned.";
-            return;
+            _captureGeneration++;
+            Array.Clear(_ringLeft);
+            Array.Clear(_ringRight);
+            _writeIndex = 0;
+            Volatile.Write(ref _latest, null);
         }
+        Array.Clear(_displayLeft);
+        Array.Clear(_displayRight);
+        var old = _capture;
+        _capture = null;
+        try { old?.Dispose(); }
+        catch (Exception ex) { Volatile.Write(ref _error, "Could not close the previous audio source: " + ex.Message); }
+    }
 
+    private async Task StartCaptureAsync(AudioSourceMode mode, AudioApplication? application)
+    {
+        if (!OperatingSystem.IsWindows() || _closed) return;
+        StopCapture();
+        int generation = _captureGeneration;
+        _sourceLabel = mode switch
+        {
+            AudioSourceMode.OnlyApplication => "Only " + application?.Name,
+            AudioSourceMode.ExcludeApplication => "Everything except " + application?.Name,
+            _ => "System audio (default output)"
+        };
+        Volatile.Write(ref _error, "Switching audio source...");
+        _sourceStatus.Text = "Connecting: " + _sourceLabel;
         try
         {
-            _capture = new WindowsAudioCapture();
-            _capture.SamplesAvailable += OnSamples;
-            _capture.Stopped += error => Volatile.Write(ref _error, error?.Message ?? "Audio capture stopped.");
-            _capture.Start();
-            _status.Text = "WASAPI loopback active — play audio on your default output.";
-            _timer.Start();
+            var capture = await WindowsAudioCapture.CreateAsync(mode, application);
+            if (_closed || generation != _captureGeneration) { capture.Dispose(); return; }
+            _capture = capture;
+            capture.SamplesAvailable += frame => OnSamples(frame, generation);
+            capture.Stopped += error =>
+            {
+                lock (_sampleLock)
+                {
+                    if (generation == _captureGeneration)
+                        Volatile.Write(ref _error, error?.Message ?? "Audio capture stopped.");
+                }
+            };
+            Volatile.Write(ref _error, null);
+            capture.Start();
+            _sourceStatus.Text = "Current source: " + _sourceLabel;
         }
         catch (Exception ex)
         {
-            _capture?.Dispose();
-            _capture = null;
-            _status.Text = $"Capture could not start: {ex.Message}";
+            if (_closed || generation != _captureGeneration) return;
+            StopCapture();
+            Volatile.Write(ref _error, "Audio source unavailable: " + ex.Message);
+            _sourceStatus.Text = "Capture stopped — select a source and Apply.";
         }
     }
 
-    private void OnSamples(AudioFrame frame)
+    private void OnSamples(AudioFrame frame, int generation)
     {
         float left = 0, right = 0;
         double squares = 0;
@@ -513,22 +639,34 @@ public partial class MainWindow : Window
         if (frame.Channels == 1) right = left;
         lock (_sampleLock)
         {
+            if (generation != _captureGeneration) return;
             for (int i = 0; i < frame.Samples.Length; i += frame.Channels)
             {
                 _ringLeft[_writeIndex] = frame.Samples[i];
                 _ringRight[_writeIndex] = frame.Channels > 1 ? frame.Samples[i + 1] : frame.Samples[i];
                 _writeIndex = (_writeIndex + 1) % _ringLeft.Length;
             }
+            Volatile.Write(ref _latest, new MeterReading(left, right,
+                Math.Sqrt(squares / Math.Max(1, frame.Samples.Length)),
+                frame.SampleRate, frame.Channels, Environment.TickCount64));
         }
-        Volatile.Write(ref _latest, new MeterReading(left, right,
-            Math.Sqrt(squares / Math.Max(1, frame.Samples.Length)),
-            frame.SampleRate, frame.Channels, Environment.TickCount64));
     }
 
     private void UpdateMeter()
     {
-        var reading = Volatile.Read(ref _latest);
+        if (OperatingSystem.IsWindows() && _capture is WindowsAudioCapture windows && !windows.TargetAlive)
+        {
+            StopCapture();
+            Volatile.Write(ref _error, "Selected application exited. Refresh applications and Apply again.");
+            _sourceStatus.Text = "Capture stopped — selected application exited.";
+        }
         var error = Volatile.Read(ref _error);
+        if (error != null && _capture != null && !_switchingAudio)
+        {
+            StopCapture();
+            _sourceStatus.Text = "Capture stopped — select a source and Apply.";
+        }
+        var reading = Volatile.Read(ref _latest);
         bool active = error == null && reading != null && Environment.TickCount64 - reading.Timestamp < 250;
         if (active)
         {
@@ -613,7 +751,7 @@ public partial class MainWindow : Window
             double rms = active ? reading.Rms : 0;
             _format.Text = $"{reading.Rate:N0} Hz | {reading.Channels} channel(s) | RMS: {rms:P1}";
         }
-        _status.Text = error ?? _gpuError ?? (active ? "Receiving system audio" : "Listening — waiting for audio");
+        _status.Text = error ?? _gpuError ?? (active ? "Receiving: " + _sourceLabel : "Waiting for audio — " + _sourceLabel);
     }
 }
 
