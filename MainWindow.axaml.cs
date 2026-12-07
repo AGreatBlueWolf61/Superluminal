@@ -6,6 +6,8 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.Layout;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Superluminal.Visualizations;
 using Superluminal.Audio;
 
@@ -84,6 +86,24 @@ public partial class MainWindow : Window
                 _ => "Cyan: L   Purple: R"
             };
         };
+        var autoHide = new CheckBox { Content = "Auto-hide interface", IsChecked = false };
+        var preferencesFlyout = new Flyout
+        {
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "Preferences", FontWeight = FontWeight.SemiBold },
+                    autoHide,
+                    new TextBlock { Text = "Hide controls after 3 seconds of inactivity." },
+                    new TextBlock { Text = "Left / Right: cycle visualizations" },
+                    new TextBlock { Text = "Up / Down: adjust sensitivity" },
+                    new TextBlock { Text = "Space: random visualization" }
+                }
+            }
+        };
+        var preferences = new Button { Content = "Preferences", Flyout = preferencesFlyout };
         var header = new StackPanel
         {
             Spacing = 8,
@@ -97,7 +117,8 @@ public partial class MainWindow : Window
                     Children =
                     {
                         mode,
-                        toggle
+                        toggle,
+                        preferences
                     }
                 }
             }
@@ -138,6 +159,61 @@ public partial class MainWindow : Window
         layout.Children.Add(_spectrum);
         layout.Children.Add(footer);
         Content = layout;
+
+        var idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        bool preferencesOpen = false;
+        void ShowInterface()
+        {
+            header.IsVisible = footer.IsVisible = true;
+            layout.Margin = new Thickness(24);
+            _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
+            idleTimer.Stop();
+            if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
+                idleTimer.Start();
+        }
+        idleTimer.Tick += (_, _) =>
+        {
+            idleTimer.Stop();
+            if (autoHide.IsChecked != true || preferencesOpen || mode.IsDropDownOpen) return;
+            header.IsVisible = footer.IsVisible = false;
+            layout.Margin = new Thickness(0);
+            _waveform.Margin = _spectrum.Margin = new Thickness(0);
+        };
+        autoHide.IsCheckedChanged += (_, _) => ShowInterface();
+        preferencesFlyout.Opened += (_, _) => { preferencesOpen = true; ShowInterface(); };
+        preferencesFlyout.Closed += (_, _) => { preferencesOpen = false; ShowInterface(); };
+        mode.DropDownClosed += (_, _) => ShowInterface();
+        AddHandler(PointerMovedEvent, (_, _) => ShowInterface(), RoutingStrategies.Tunnel, true);
+        AddHandler(PointerPressedEvent, (_, _) => ShowInterface(), RoutingStrategies.Tunnel, true);
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (preferencesOpen || mode.IsDropDownOpen || e.KeyModifiers != KeyModifiers.None) return;
+            int count = mode.ItemCount;
+            int current = mode.SelectedIndex;
+            switch (e.Key)
+            {
+                case Key.Left:
+                    if (count > 0) mode.SelectedIndex = (current + count - 1) % count;
+                    break;
+                case Key.Right:
+                    if (count > 0) mode.SelectedIndex = (current + 1) % count;
+                    break;
+                case Key.Up:
+                    _gain.Value = Math.Min(_gain.Maximum, _gain.Value + .5);
+                    break;
+                case Key.Down:
+                    _gain.Value = Math.Max(_gain.Minimum, _gain.Value - .5);
+                    break;
+                case Key.Space:
+                    if (count > 1) mode.SelectedIndex = (current + Random.Shared.Next(1, count)) % count;
+                    break;
+                default:
+                    return;
+            }
+            e.Handled = true;
+            ShowInterface();
+        }, RoutingStrategies.Tunnel, true);
+        Closed += (_, _) => idleTimer.Stop();
         _timer.Tick += (_, _) => UpdateMeter();
         Opened += (_, _) => StartCapture();
         Closed += (_, _) =>
