@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly ProgressBar _right = new() { Maximum = 100, Height = 20 };
     private readonly TextBlock _status = new() { Text = "Waiting for audio...", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _format = new() { Text = "No samples yet" };
+    private readonly SoftwareModuleView _softwareModule = new() { MinHeight = 160, IsVisible = false };
     private readonly RefractionView _refraction = new() { MinHeight = 160, IsVisible = false };
     private readonly TransmutationView _transmutation = new() { MinHeight = 160, IsVisible = false };
     private readonly EventHorizonView _eventHorizon = new() { MinHeight = 160, IsVisible = false };
@@ -69,7 +70,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave" },
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -81,7 +82,8 @@ public partial class MainWindow : Window
             _eventHorizon.IsVisible = mode.SelectedIndex == 5;
             _transmutation.IsVisible = mode.SelectedIndex == 6;
             _refraction.IsVisible = mode.SelectedIndex == 7;
-            if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible) _gpuSelectedAt = Environment.TickCount64;
+            _softwareModule.IsVisible = mode.SelectedIndex == 8;
+            if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible) _gpuSelectedAt = Environment.TickCount64;
             _spectrum.IsVisible = mode.SelectedIndex is 1 or 2 or 3 or 4;
             _spectrum.IsRadial = mode.SelectedIndex == 2;
             _spectrum.IsHorizon = mode.SelectedIndex == 3;
@@ -96,6 +98,7 @@ public partial class MainWindow : Window
                 5 => "Event Horizon — OpenGL shader",
                 6 => "Transmutation — recursive fluid feedback",
                 7 => "Refraction — high-resolution stereo feedback",
+                8 => "Prism Weave — software module / GPU presentation",
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -155,6 +158,8 @@ public partial class MainWindow : Window
         Grid.SetRow(_eventHorizon, 1);
         Grid.SetRow(_transmutation, 1);
         Grid.SetRow(_refraction, 1);
+        Grid.SetRow(_softwareModule, 1);
+        _softwareModule.Margin = new Thickness(0, 14);
         _refraction.Margin = new Thickness(0, 14);
         _transmutation.Margin = new Thickness(0, 14);
         _eventHorizon.Margin = new Thickness(0, 14);
@@ -164,6 +169,7 @@ public partial class MainWindow : Window
         layout.Children.Add(_eventHorizon);
         layout.Children.Add(_transmutation);
         layout.Children.Add(_refraction);
+        layout.Children.Add(_softwareModule);
         layout.Children.Add(footer);
         Content = layout;
 
@@ -174,7 +180,7 @@ public partial class MainWindow : Window
         {
             header.IsVisible = footer.IsVisible = true;
             layout.Margin = new Thickness(24);
-            _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
+            _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
                 idleTimer.Start();
@@ -185,7 +191,7 @@ public partial class MainWindow : Window
             if (autoHide.IsChecked != true || preferencesOpen || mode.IsDropDownOpen) return;
             header.IsVisible = footer.IsVisible = false;
             layout.Margin = new Thickness(0);
-            _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
+            _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
@@ -267,6 +273,15 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) =>
         {
             UpdateMeter();
+            if (_softwareModule.IsVisible &&
+                (_softwareModule.ShaderError != null ||
+                 (!_softwareModule.HasRendered && Environment.TickCount64 - _gpuSelectedAt > 5000)))
+            {
+                string error = _softwareModule.ShaderError ?? "OpenGL context did not initialize";
+                mode.SelectedIndex = 1;
+                _gpuError = "Prism Weave unavailable: " + error;
+                _status.Text = _gpuError;
+            }
             if (_refraction.IsVisible &&
                 (_refraction.ShaderError != null ||
                  (!_refraction.HasRendered && Environment.TickCount64 - _gpuSelectedAt > 5000)))
@@ -391,7 +406,7 @@ public partial class MainWindow : Window
         }
         if (_waveform.IsVisible)
             _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
-        if (_spectrum.IsVisible || _eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible)
+        if (_spectrum.IsVisible || _eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible)
             _spectrum.SetSamples(_displayLeft, _displayRight, active ? reading!.Rate : 0, _gain.Value);
         if (_eventHorizon.IsVisible)
         {
@@ -409,6 +424,12 @@ public partial class MainWindow : Window
             var energy = _spectrum.GetEnergy();
             _refraction.SetWaveform(_displayLeft, _displayRight, _gain.Value);
             _refraction.SetEnergy(energy.Bass, energy.Mid, energy.Treble);
+        }
+        if (_softwareModule.IsVisible)
+        {
+            var energy = _spectrum.GetEnergy();
+            _softwareModule.SetAudio(_displayLeft, _displayRight, _gain.Value,
+                energy.Bass, energy.Mid, energy.Treble);
         }
         _left.Value = active ? reading!.Left * 100 : 0;
         _right.Value = active ? reading!.Right * 100 : 0;
