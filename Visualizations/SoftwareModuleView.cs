@@ -13,10 +13,15 @@ public sealed class SoftwareModuleView : OpenGlControlBase
     private readonly ISoftwareVisualization _module;
 
     public SoftwareModuleView() : this(new PrismWeaveModule()) { }
-    public SoftwareModuleView(ISoftwareVisualization module) => _module = module ?? throw new ArgumentNullException(nameof(module));
+    public SoftwareModuleView(ISoftwareVisualization module, int sampleCount = 1024)
+    {
+        _module = module ?? throw new ArgumentNullException(nameof(module));
+        _left = new float[sampleCount]; _right = new float[sampleCount];
+        _renderLeft = new float[sampleCount]; _renderRight = new float[sampleCount];
+    }
     private readonly object _audioLock = new();
-    private readonly float[] _left = new float[1024], _right = new float[1024];
-    private readonly float[] _renderLeft = new float[1024], _renderRight = new float[1024];
+    private readonly float[] _left, _right;
+    private readonly float[] _renderLeft, _renderRight;
     private double _gain = 4, _bass, _mid, _treble;
     private long _last, _revision, _renderedRevision = -1;
     private GL? _api;
@@ -25,15 +30,17 @@ public sealed class SoftwareModuleView : OpenGlControlBase
     public bool HasRendered { get; private set; }
     public string? ShaderError { get; private set; }
 
+    public void ClearRenderError() => ShaderError = null;
+
     public void SetAudio(float[] left, float[] right, double gain, double bass, double mid, double treble)
     {
         lock (_audioLock)
         {
-            int n = Math.Min(1024, Math.Min(left.Length, right.Length));
+            int n = Math.Min(_left.Length, Math.Min(left.Length, right.Length));
             Array.Clear(_left);
             Array.Clear(_right);
-            Array.Copy(left, left.Length - n, _left, 1024 - n, n);
-            Array.Copy(right, right.Length - n, _right, 1024 - n, n);
+            Array.Copy(left, left.Length - n, _left, _left.Length - n, n);
+            Array.Copy(right, right.Length - n, _right, _left.Length - n, n);
             _gain = gain;
             _bass = Math.Clamp(bass, 0, 1);
             _mid = Math.Clamp(mid, 0, 1);
@@ -115,8 +122,8 @@ public sealed class SoftwareModuleView : OpenGlControlBase
                 gain = _gain; bass = _bass; mid = _mid; treble = _treble;
                 if (revision != _renderedRevision)
                 {
-                    Array.Copy(_left, _renderLeft, 1024);
-                    Array.Copy(_right, _renderRight, 1024);
+                    Array.Copy(_left, _renderLeft, _left.Length);
+                    Array.Copy(_right, _renderRight, _right.Length);
                 }
             }
             api.ActiveTexture(TextureUnit.Texture0);
@@ -223,3 +230,4 @@ public sealed class SoftwareModuleView : OpenGlControlBase
         }
         """;
 }
+

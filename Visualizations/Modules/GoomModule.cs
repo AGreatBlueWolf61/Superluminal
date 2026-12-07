@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -11,7 +12,9 @@ namespace Superluminal.Visualizations.Modules;
 // Only the selected visualization has a worker; the UI never waits for a frame.
 public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposable
 {
-    private readonly int _preset;
+    private int _preset;
+    private readonly bool _pcmInput;
+    private int _sampleRate = 48000;
     private readonly string _sourceFile;
     private readonly bool _requiresCompiler;
     private readonly string _worker;
@@ -24,9 +27,10 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
     public int[] Pixels { get; }
     public bool HasFrame { get { lock (_gate) return _session?.HasFrame == true; } }
 
-    protected ExternalSoftwareModule(int preset, int width, int height, string worker, string sourceFile, int sampleCount, bool requiresCompiler)
+    protected ExternalSoftwareModule(int preset, int width, int height, string worker, string sourceFile, int sampleCount, bool requiresCompiler, bool pcmInput = false)
     {
         _preset = preset;
+        _pcmInput = pcmInput;
         _worker = worker;
         _sourceFile = sourceFile;
         _sampleCount = sampleCount;
@@ -44,6 +48,22 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
             _enabled = enabled;
             if (!enabled) Stop();
         }
+    }
+
+    protected void ChangePreset(int preset)
+    {
+        lock (_gate)
+        {
+            if (_preset == preset) return;
+            Stop();
+            _preset = preset;
+        }
+    }
+
+    protected void UpdateSampleRate(int rate)
+    {
+        if (rate >= 8000 && rate <= 384000)
+            Volatile.Write(ref _sampleRate, rate);
     }
 
     public void Reset()
@@ -73,6 +93,24 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
             if (_session.Failure is string failure)
                 throw new InvalidOperationException(failure);
 
+            if (_pcmInput)
+            {
+                var pcm = new byte[5 + 4 * _sampleCount];
+                BinaryPrimitives.WriteInt32LittleEndian(pcm.AsSpan(1, 4), Volatile.Read(ref _sampleRate));
+                bool playing = false;
+                for (int i = 0; i < _sampleCount; i++)
+                {
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(5 + 4 * i, 2),
+                        EncodePcm(left, i, gain, ref playing));
+                    BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(7 + 4 * i, 2),
+                        EncodePcm(right, i, gain, ref playing));
+                }
+                pcm[0] = playing ? (byte)2 : (byte)0;
+                _session.Enqueue(pcm);
+                _session.CopyLatest(Pixels);
+                return;
+            }
+
             var packet = new byte[1 + 2 * _sampleCount];
             bool active = false;
             for (int i = 0; i < _sampleCount; i++)
@@ -84,6 +122,15 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
             _session.Enqueue(packet);
             _session.CopyLatest(Pixels);
         }
+    }
+
+    private short EncodePcm(ReadOnlySpan<float> samples, int index, double gain, ref bool active)
+    {
+        int source = samples.Length - _sampleCount + index;
+        float value = source >= 0 ? samples[source] : 0;
+        if (!float.IsFinite(value)) value = 0;
+        active |= Math.Abs(value) > 0.001f;
+        return (short)Math.Clamp(Math.Round(value * gain * 32768), -32768, 32767);
     }
 
     private byte Encode(ReadOnlySpan<float> samples, int index, double gain, ref bool active)
@@ -224,4 +271,13 @@ public sealed class GoomModule : ExternalSoftwareModule
 public sealed class AlchemyStudioModule : ExternalSoftwareModule
 {
     public AlchemyStudioModule() : base(0, 480, 300, "alchemy-studio-worker.mjs", "alchemy.ts", 1024, true) { }
+}
+
+
+public sealed class LegacyCatalogModule : ExternalSoftwareModule
+{
+    public LegacyCatalogModule() : base(0, 640, 480, "legacy-catalog-worker.mjs", "index.ts", 2048, true, pcmInput: true) { }
+
+    public void Select(int preset) => ChangePreset(preset);
+    public void SetSampleRate(int rate) => UpdateSampleRate(rate);
 }

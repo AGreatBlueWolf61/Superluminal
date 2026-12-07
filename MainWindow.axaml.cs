@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
@@ -39,6 +40,9 @@ public partial class MainWindow : Window
         new(new LegacyGalleryModule(LegacyGalleryModule.Style.Ribbons)) { MinHeight = 160, IsVisible = false },
         new(new LegacyGalleryModule(LegacyGalleryModule.Style.Gigertron3D)) { MinHeight = 160, IsVisible = false }
     };
+    private const int LegacyCatalogStart = 28;
+    private readonly LegacyCatalogModule _legacyModule = new();
+    private readonly SoftwareModuleView _legacyView;
     private readonly AlchemyStudioModule _alchemyStudioModule = new();
     private readonly SoftwareModuleView _alchemyStudio;
     private readonly SoftwareModuleView[] _kineticViews =
@@ -65,6 +69,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _legacyView = new SoftwareModuleView(_legacyModule, sampleCount: 2048) { MinHeight = 160, IsVisible = false };
         _alchemyStudio = new SoftwareModuleView(_alchemyStudioModule) { MinHeight = 160, IsVisible = false };
         _goomViews = Array.ConvertAll(_goomModules, module => new SoftwareModuleView(module) { MinHeight = 160, IsVisible = false });
         AvaloniaXamlLoader.Load(this);
@@ -97,7 +102,7 @@ public partial class MainWindow : Window
         };
         var mode = new ComboBox
         {
-            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600", "Vector Bloom", "Maelstrom", "Chromatic Tides", "Alchemy Studio — Original", "Battery Studio — Ion Weave", "Ambience Studio — Liquid Light", "Plenoptic Studio — Optical Field", "Musical Colors Studio — Chromatic Mosaic", "Bars and Waves Studio — Stereo Matrix", "Spikes Studio — Solar Crown", "Particle Studio — Stardust", "3D Alchemy Studio — Torus Sculpture", "Bubbles Studio — Rising Glass", "Ribbons Studio — Helix Silk", "Gigertron Studio — Neon City" },
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum", "Pulsar", "Horizon", "Nebula", "Event Horizon", "Transmutation", "Refraction", "Prism Weave", "Goom — 320 × 240", "Goom — 480 × 360", "Goom — 600 × 480", "Goom — 800 × 600", "Vector Bloom", "Maelstrom", "Chromatic Tides", "Alchemy Studio — Original", "Battery Studio — Ion Weave", "Ambience Studio — Liquid Light", "Plenoptic Studio — Optical Field", "Musical Colors Studio — Chromatic Mosaic", "Bars and Waves Studio — Stereo Matrix", "Spikes Studio — Solar Crown", "Particle Studio — Stardust", "3D Alchemy Studio — Torus Sculpture", "Bubbles Studio — Rising Glass", "Ribbons Studio — Helix Silk", "Gigertron Studio — Neon City" }.Concat(LegacyCatalog.Names).ToArray(),
             SelectedIndex = 0,
             MinWidth = 170
         };
@@ -120,6 +125,14 @@ public partial class MainWindow : Window
                 _kineticViews[i].IsVisible = mode.SelectedIndex == 13 + i;
             for (int i = 0; i < _galleryViews.Length; i++)
                 _galleryViews[i].IsVisible = mode.SelectedIndex == 17 + i;
+            bool legacySelected = mode.SelectedIndex >= LegacyCatalogStart;
+            if (legacySelected)
+            {
+                _legacyView.ClearRenderError();
+                _legacyModule.Select(mode.SelectedIndex - LegacyCatalogStart);
+            }
+            _legacyModule.SetEnabled(legacySelected);
+            _legacyView.IsVisible = legacySelected;
             _alchemyStudioModule.SetEnabled(mode.SelectedIndex == 16);
             _alchemyStudio.IsVisible = mode.SelectedIndex == 16;
             if (_eventHorizon.IsVisible || _transmutation.IsVisible || _refraction.IsVisible || _softwareModule.IsVisible || mode.SelectedIndex >= 9) _gpuSelectedAt = Environment.TickCount64;
@@ -144,6 +157,7 @@ public partial class MainWindow : Window
                 15 => "Chromatic Tides — interwoven chromatic fields",
                 16 => "Alchemy Studio — original effects on the reference scheduler",
                 >= 17 and <= 27 => "Legacy gallery — original Superluminal design",
+                >= LegacyCatalogStart => LegacyCatalog.Names[mode.SelectedIndex - LegacyCatalogStart],
                 _ => "Cyan: L   Purple: R"
             };
         };
@@ -236,6 +250,9 @@ public partial class MainWindow : Window
             view.Margin = new Thickness(0, 14);
             layout.Children.Add(view);
         }
+        Grid.SetRow(_legacyView, 1);
+        _legacyView.Margin = new Thickness(0, 14);
+        layout.Children.Add(_legacyView);
         layout.Children.Add(footer);
         Content = layout;
 
@@ -249,7 +266,7 @@ public partial class MainWindow : Window
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0, 14);
             foreach (var view in _goomViews) view.Margin = new Thickness(0, 14);
             foreach (var view in _kineticViews) view.Margin = new Thickness(0, 14);
-            _alchemyStudio.Margin = new Thickness(0, 14);
+            _alchemyStudio.Margin = _legacyView.Margin = new Thickness(0, 14);
             foreach (var view in _galleryViews) view.Margin = new Thickness(0, 14);
             idleTimer.Stop();
             if (autoHide.IsChecked == true && !preferencesOpen && !mode.IsDropDownOpen)
@@ -264,7 +281,7 @@ public partial class MainWindow : Window
             _softwareModule.Margin = _refraction.Margin = _transmutation.Margin = _eventHorizon.Margin = _waveform.Margin = _spectrum.Margin = new Thickness(0);
             foreach (var view in _goomViews) view.Margin = new Thickness(0);
             foreach (var view in _kineticViews) view.Margin = new Thickness(0);
-            _alchemyStudio.Margin = new Thickness(0);
+            _alchemyStudio.Margin = _legacyView.Margin = new Thickness(0);
             foreach (var view in _galleryViews) view.Margin = new Thickness(0);
         };
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
@@ -297,7 +314,7 @@ public partial class MainWindow : Window
             var popup = new Window
             {
                 Title = "Superluminal Preferences",
-                Width = 420,
+                Width = 560,
                 Height = 460,
                 MinWidth = 360,
                 MinHeight = 380,
@@ -370,6 +387,16 @@ public partial class MainWindow : Window
                 _gpuError = "Alchemy Studio unavailable: " + error;
                 _status.Text = _gpuError;
             }
+            if (_legacyView.IsVisible &&
+                (_legacyView.ShaderError != null ||
+                 ((!_legacyView.HasRendered || !_legacyModule.HasFrame) && Environment.TickCount64 - _gpuSelectedAt > 45000)))
+            {
+                string error = _legacyView.ShaderError ?? "No frame received. Check Node.js, npm setup and the pinned submodule.";
+                string preset = LegacyCatalog.Names[mode.SelectedIndex - LegacyCatalogStart];
+                mode.SelectedIndex = 1;
+                _gpuError = preset + " unavailable: " + error;
+                _status.Text = _gpuError;
+            }
             foreach (var view in _galleryViews)
             {
                 if (!view.IsVisible) continue;
@@ -439,6 +466,7 @@ public partial class MainWindow : Window
             _timer.Stop();
             foreach (var module in _goomModules) module.Dispose();
             _alchemyStudioModule.Dispose();
+            _legacyModule.Dispose();
             _capture?.Dispose();
             _capture = null;
         };
@@ -568,6 +596,11 @@ public partial class MainWindow : Window
             var energy = _spectrum.GetEnergy();
             view.SetAudio(_displayLeft, _displayRight, _gain.Value, energy.Bass, energy.Mid, energy.Treble);
         }
+        if (_legacyView.IsVisible)
+        {
+            _legacyModule.SetSampleRate(reading?.Rate ?? 48000);
+            _legacyView.SetAudio(_displayLeft, _displayRight, _gain.Value, 0, 0, 0);
+        }
         if (_alchemyStudio.IsVisible)
             _alchemyStudio.SetAudio(_displayLeft, _displayRight, _gain.Value, 0, 0, 0);
         foreach (var view in _goomViews)
@@ -583,3 +616,4 @@ public partial class MainWindow : Window
         _status.Text = error ?? _gpuError ?? (active ? "Receiving system audio" : "Listening — waiting for audio");
     }
 }
+
