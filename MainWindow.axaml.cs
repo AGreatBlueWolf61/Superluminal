@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly ProgressBar _right = new() { Maximum = 100, Height = 20 };
     private readonly TextBlock _status = new() { Text = "Waiting for audio...", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _format = new() { Text = "No samples yet" };
+    private readonly SpectrumView _spectrum = new() { MinHeight = 160, IsVisible = false };
     private readonly WaveformView _waveform = new() { MinHeight = 160 };
     private readonly Slider _gain = new() { Minimum = 1, Maximum = 12, Value = 4, Width = 140 };
     private readonly object _sampleLock = new();
@@ -59,6 +60,19 @@ public partial class MainWindow : Window
             diagnostics.IsVisible = !diagnostics.IsVisible;
             toggle.Content = diagnostics.IsVisible ? "Hide diagnostics" : "Show diagnostics";
         };
+        var mode = new ComboBox
+        {
+            ItemsSource = new[] { "Stereo waveform", "Frequency spectrum" },
+            SelectedIndex = 0,
+            MinWidth = 170
+        };
+        var legend = new TextBlock { Text = "Cyan: L   Purple: R", VerticalAlignment = VerticalAlignment.Center };
+        mode.SelectionChanged += (_, _) =>
+        {
+            _waveform.IsVisible = mode.SelectedIndex != 1;
+            _spectrum.IsVisible = mode.SelectedIndex == 1;
+            legend.Text = _spectrum.IsVisible ? "20 Hz — 20 kHz (or Nyquist)" : "Cyan: L   Purple: R";
+        };
         var header = new StackPanel
         {
             Spacing = 8,
@@ -71,7 +85,7 @@ public partial class MainWindow : Window
                     Spacing = 12,
                     Children =
                     {
-                        new TextBlock { Text = "Stereo waveform", VerticalAlignment = VerticalAlignment.Center },
+                        mode,
                         toggle
                     }
                 }
@@ -90,7 +104,7 @@ public partial class MainWindow : Window
                     {
                         new TextBlock { Text = "Gain", VerticalAlignment = VerticalAlignment.Center },
                         _gain,
-                        new TextBlock { Text = "Cyan: L   Purple: R", VerticalAlignment = VerticalAlignment.Center }
+                        legend
                     }
                 },
                 _status,
@@ -106,8 +120,11 @@ public partial class MainWindow : Window
         Grid.SetRow(_waveform, 1);
         Grid.SetRow(footer, 2);
         _waveform.Margin = new Thickness(0, 14);
+        _spectrum.Margin = new Thickness(0, 14);
+        Grid.SetRow(_spectrum, 1);
         layout.Children.Add(header);
         layout.Children.Add(_waveform);
+        layout.Children.Add(_spectrum);
         layout.Children.Add(footer);
         Content = layout;
         _timer.Tick += (_, _) => UpdateMeter();
@@ -205,7 +222,10 @@ public partial class MainWindow : Window
                 }
             }
         }
-        _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
+        if (_waveform.IsVisible)
+            _waveform.SetSamples(_displayLeft, _displayRight, _gain.Value);
+        if (_spectrum.IsVisible)
+            _spectrum.SetSamples(_displayLeft, _displayRight, active ? reading!.Rate : 0, _gain.Value);
         _left.Value = active ? reading!.Left * 100 : 0;
         _right.Value = active ? reading!.Right * 100 : 0;
         if (reading != null)
