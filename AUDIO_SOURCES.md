@@ -16,8 +16,18 @@ individually filtered. If an application has independent process roots, select
 the relevant one. If the target exits or restarts, capture stops; refresh and
 apply again. Capture never silently switches back to system-wide capture.
 The selection is session-only and System audio remains the startup default.
-Linux supports default playback-output monitoring and selecting a specific playback output.
-See [Linux setup](LINUX_SETUP.md). Application inclusion/exclusion remains Windows-only for now.
+## Linux
+
+Linux supports **System audio (default output)**, **Selected playback output**,
+and **Only selected application**. For the application mode, begin playback in
+the desired program, refresh applications, select its playback stream and Apply.
+The stream is monitored directly with `parec --monitor-stream` rather than
+recording the entire output device. No routing or volume changes are made.
+Microphones are not offered. An application with several playback streams may
+appear several times. Refresh and reapply when a stream is recreated.
+Linux does not yet implement the Windows-style "all audio except" mode or
+combine multiple selected streams; choose the music stream to leave Discord
+out of the visualizer. See [Linux setup](LINUX_SETUP.md).
 
 The NAudio 3.3 WasapiRecorderBuilder replaces the obsolete
 WasapiLoopbackCapture for both device and application capture. All visualizers

@@ -18,8 +18,21 @@ npm.cmd ci --prefix Visualizations/Modules
 dotnet run
 ```
 
-On Linux use `npm` instead of `npm.cmd`. Node.js 24+ must be on PATH.
-See [Linux setup](LINUX_SETUP.md) for the desktop audio dependencies and first-run checks.
+On Linux use `npm` instead of `npm.cmd`. Node.js 24+ must be on PATH (or set
+`SUPERLUMINAL_NODE` to the full path of the Node executable).
+To check the renderer dependencies and imports from a VS Code terminal:
+
+```bash
+node --version
+git submodule update --init --recursive
+npm ci --prefix Visualizations/Modules
+node Visualizations/Modules/legacy-catalog-worker.mjs "$PWD" --catalog >/dev/null
+dotnet run
+```
+
+If the worker fails, Preferences shows the renderer error as well as the
+main window. See [Linux setup](LINUX_SETUP.md) for the desktop audio dependencies
+and first-run checks.
 The renderer uses the platform-independent upstream TypeScript rather than
 Windows visualization DLLs.
 

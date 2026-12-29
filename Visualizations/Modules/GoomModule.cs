@@ -177,19 +177,24 @@ public abstract class ExternalSoftwareModule : ISoftwareVisualization, IDisposab
         public Session(int preset, int pixelCount, string root, string worker)
         {
             _latest = new int[pixelCount];
-            var info = new ProcessStartInfo("node")
+            // VS Code launched from the desktop may not inherit nvm's shell PATH.
+            // An explicit executable path lets users select their existing Node installation.
+            string? configuredNode = Environment.GetEnvironmentVariable("SUPERLUMINAL_NODE");
+            string node = string.IsNullOrWhiteSpace(configuredNode) ? "node" : configuredNode;
+            var info = new ProcessStartInfo(node)
             {
                 UseShellExecute = false, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 CreateNoWindow = true, WorkingDirectory = root
             };
+            info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", "renderer-bootstrap.mjs"));
             info.ArgumentList.Add(Path.Combine(root, "Visualizations", "Modules", worker));
             info.ArgumentList.Add(root);
             info.ArgumentList.Add(preset.ToString(CultureInfo.InvariantCulture));
             try { _process = Process.Start(info) ?? throw new InvalidOperationException("Node did not start."); }
             catch (Exception ex)
             {
-                throw new InvalidOperationException("Renderer requires Node.js 24+ on PATH. " + ex.Message, ex);
+                throw new InvalidOperationException("Renderer requires Node.js 24+ on PATH (or set SUPERLUMINAL_NODE to its executable). Run node --version in the VS Code terminal. " + ex.Message, ex);
             }
             _ = Task.Run(RunAsync);
         }

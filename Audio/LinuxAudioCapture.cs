@@ -3,13 +3,14 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Threading.Tasks;
 
 namespace Superluminal.Audio;
 
 // PipeWire's PulseAudio-compatible server and PulseAudio both expose playback
-// monitors. parec captures raw PCM from an explicitly resolved sink monitor.
+// monitors. parec captures PCM from a resolved sink or one of its playback streams.
 [SupportedOSPlatform("linux")]
 public sealed class LinuxAudioCapture : IAudioCapture
 {
@@ -20,13 +21,25 @@ public sealed class LinuxAudioCapture : IAudioCapture
     private Process? _process;
     private bool _disposed;
     public LinuxAudioOutput Output { get; }
+    public LinuxAudioStream? TargetStream { get; }
     public event Action<AudioFrame>? SamplesAvailable;
     public event Action<Exception?>? Stopped;
 
-    private LinuxAudioCapture(LinuxAudioOutput output) => Output = output;
+    private LinuxAudioCapture(LinuxAudioOutput output, LinuxAudioStream? stream = null)
+    {
+        Output = output;
+        TargetStream = stream;
+    }
 
-    public static async Task<LinuxAudioCapture> CreateAsync(LinuxAudioOutput? output)
-        => new(await LinuxAudioOutputs.ResolveAsync(output).ConfigureAwait(false));
+    public static async Task<LinuxAudioCapture> CreateAsync(LinuxAudioOutput? output, LinuxAudioStream? stream = null)
+    {
+        if (stream != null)
+        {
+            var resolved = await LinuxAudioOutputs.ResolveStreamAsync(stream).ConfigureAwait(false);
+            return new LinuxAudioCapture(resolved.Output, resolved.Stream);
+        }
+        return new LinuxAudioCapture(await LinuxAudioOutputs.ResolveAsync(output).ConfigureAwait(false));
+    }
 
     public void Start()
     {
@@ -48,9 +61,13 @@ public sealed class LinuxAudioCapture : IAudioCapture
                 "--format=float32le", "--rate=48000", "--channels=2",
                 "--latency-msec=40", "--process-time-msec=20",
                 "--client-name=Superluminal", "--stream-name=Playback monitor",
-                // Prevent automatic relinking on PipeWire when a device disappears.
-                "--property=node.dont-reconnect=true"
+                // Never request fallback to an unrelated device or stream.
+                "--property=node.dont-reconnect=true",
+                "--property=node.dont-fallback=true",
+                "--property=node.dont-move=true"
             }) info.ArgumentList.Add(argument);
+            if (TargetStream != null)
+                info.ArgumentList.Add("--monitor-stream=" + TargetStream.Index.ToString(CultureInfo.InvariantCulture));
 
             var process = new Process { StartInfo = info };
             try

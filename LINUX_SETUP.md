@@ -1,10 +1,10 @@
 # Superluminal on Ubuntu
 
-The first Linux backend captures the playback monitor of a PulseAudio or
-PipeWire-Pulse sink, using `pactl` to discover outputs and `parec` for
+The Linux backend captures a playback monitor or an individual active playback
+stream on PulseAudio or PipeWire-Pulse, using `pactl` to discover sources and `parec` for
 stereo 48 kHz float PCM. It uses the same sample pipeline, diagnostics, and
 visualizer selection as Windows. It does not change audio routing or volume.
-Only output monitors are offered; microphone inputs are not in the list.
+Only playback outputs and playback streams are offered; microphone inputs are not in the list.
 
 ## Install the development dependencies
 
@@ -48,6 +48,18 @@ then from the Superluminal directory:
 node --version
 npm --version
 npm ci --prefix Visualizations/Modules
+node Visualizations/Modules/legacy-catalog-worker.mjs "$PWD" --catalog >/dev/null
+dotnet run
+```
+
+The catalog command is a quick check of the Node runtime and the pinned source
+imports; it does not test GPU presentation. If legacy entries switch back to
+the spectrum, read the renderer error in Preferences. When Node is managed by
+nvm, run the app from the same VS Code integrated terminal where `node --version`
+reports 24 or newer. Alternatively:
+
+```bash
+export SUPERLUMINAL_NODE="$(command -v node)"
 dotnet run
 ```
 
@@ -57,8 +69,12 @@ dotnet run
 2. Start Superluminal and open Diagnostics; the stereo meters should react.
 3. In Preferences, choose **System audio (default output)** or select
    **Selected playback output**, choose an output, then click **Apply audio source**.
-4. Try Stereo waveform, Frequency spectrum, then an OpenGL effect and a legacy effect.
-5. Stop playback and confirm the meters return to silence. Close the window
+4. With music playing, choose **Only selected application**, click **Refresh
+   applications**, choose the program's playback stream, and click **Apply audio source**.
+   Play another application's audio at the same time, then pause the selected
+   stream: only the selected stream should drive the meters.
+5. Try Stereo waveform, Frequency spectrum, then an OpenGL effect and a legacy effect.
+6. Stop playback and confirm the meters return to silence. Close the window
    and confirm the recording stream has gone away.
 
 The default output is resolved when capture starts or Apply is clicked.
@@ -75,12 +91,16 @@ dotnet --version
 pactl info
 pactl list short sinks
 pactl list short sources
+pactl list short sink-inputs
 node --version
 ```
 
-Linux per-application inclusion/exclusion (such as ignoring Discord on the
-same playback device) is not implemented in this first backend. Windows
-keeps its existing process-tree modes. A separate playback output can be
-monitored instead if applications are already routed to different devices.
+Linux inclusion currently monitors **one playback stream**, rather than all
+streams in a process tree. Start audio to make the stream discoverable; one
+application can have several streams, and browser tabs can share one stream.
+If the selected stream disappears or restarts, refresh and apply again.
+All-audio-except-one-application mixing is still planned on Linux. To ignore
+Discord for now, select your music player's stream. Windows retains its
+existing process-tree include/exclude modes.
 
 The new Linux capture path needs a live Ubuntu audio and graphical test.

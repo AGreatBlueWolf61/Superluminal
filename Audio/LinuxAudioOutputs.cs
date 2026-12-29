@@ -10,9 +10,22 @@ using System.Threading.Tasks;
 
 namespace Superluminal.Audio;
 
-public sealed record LinuxAudioOutput(string SinkName, string MonitorName, string Description)
+public sealed record LinuxAudioOutput(string SinkName, string MonitorName, string Description, uint Index)
 {
     public override string ToString() => Description;
+}
+
+// A sink-input is a playback stream, not an output device or a microphone.
+public sealed record LinuxAudioStream(uint Index, uint SinkIndex, uint? ClientIndex,
+    string? Serial, string? ProcessId, string ApplicationName, string? MediaName)
+{
+    public override string ToString() => string.IsNullOrWhiteSpace(MediaName) || MediaName == ApplicationName
+        ? $"{ApplicationName} (stream {Index})" : $"{ApplicationName} — {MediaName} (stream {Index})";
+
+    // Titles can change while a track plays; do not use them as stream identity.
+    public bool SameStream(LinuxAudioStream other) =>
+        Index == other.Index && ClientIndex == other.ClientIndex &&
+        Serial == other.Serial && ProcessId == other.ProcessId;
 }
 
 [SupportedOSPlatform("linux")]
@@ -36,9 +49,50 @@ public static class LinuxAudioOutputs
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(monitor))
                 continue;
             string description = StringProperty(sink, "description") ?? name;
-            outputs.Add(new LinuxAudioOutput(name, monitor, description));
+            outputs.Add(new LinuxAudioOutput(name, monitor, description, IndexProperty(sink, "index") ?? uint.MaxValue));
         }
         return outputs.OrderBy(o => o.Description, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    public static async Task<LinuxAudioStream[]> ListStreamsAsync()
+    {
+        string json = await RunPactlAsync("--format=json", "list", "sink-inputs").ConfigureAwait(false);
+        return ParseStreams(json);
+    }
+
+    internal static LinuxAudioStream[] ParseStreams(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var streams = new List<LinuxAudioStream>();
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            uint? index = IndexProperty(item, "index");
+            uint? sink = IndexProperty(item, "sink");
+            if (index == null || index == uint.MaxValue || sink == null || sink == uint.MaxValue) continue;
+            var props = item.TryGetProperty("properties", out var value) && value.ValueKind == JsonValueKind.Object
+                ? value : default;
+            string app = StringProperty(props, "application.name")
+                ?? StringProperty(props, "application.process.binary")
+                ?? StringProperty(props, "node.name")
+                ?? "Playback stream";
+            streams.Add(new LinuxAudioStream(index.Value, sink.Value, IndexProperty(item, "client"),
+                StringProperty(props, "object.serial"), StringProperty(props, "application.process.id"),
+                app, StringProperty(props, "media.name")));
+        }
+        return streams.OrderBy(s => s.ApplicationName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.Index).ToArray();
+    }
+
+    public static async Task<(LinuxAudioOutput Output, LinuxAudioStream Stream)> ResolveStreamAsync(LinuxAudioStream selected)
+    {
+        // Revalidate before opening the monitor, rather than using a stale index.
+        var streams = await ListStreamsAsync().ConfigureAwait(false);
+        var stream = streams.FirstOrDefault(selected.SameStream)
+            ?? throw new InvalidOperationException("The selected application stream is no longer available. Start playback, refresh applications and Apply again.");
+        var outputs = await ListAsync().ConfigureAwait(false);
+        var sink = outputs.FirstOrDefault(o => o.Index == stream.SinkIndex)
+            ?? throw new InvalidOperationException("The selected stream's playback output is no longer available. Refresh applications and Apply again.");
+        return (sink, stream);
     }
 
     public static async Task<LinuxAudioOutput> ResolveAsync(LinuxAudioOutput? selectedOutput)
@@ -51,8 +105,19 @@ public static class LinuxAudioOutputs
     }
 
     private static string? StringProperty(JsonElement value, string name) =>
-        value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
-            ? property.GetString() : null;
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) &&
+        property.ValueKind == JsonValueKind.String ? property.GetString() : null;
+
+    private static uint? IndexProperty(JsonElement value, string name)
+    {
+        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(name, out var property))
+            return null;
+        if (property.ValueKind == JsonValueKind.Number && property.TryGetUInt32(out uint number))
+            return number;
+        if (property.ValueKind == JsonValueKind.String && uint.TryParse(property.GetString(), out uint parsed))
+            return parsed;
+        return null;
+    }
 
     private static async Task<string> RunPactlAsync(params string[] arguments)
     {
