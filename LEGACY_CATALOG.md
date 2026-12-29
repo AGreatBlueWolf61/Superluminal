@@ -19,9 +19,9 @@ dotnet run
 ```
 
 On Linux use `npm` instead of `npm.cmd`. Node.js 24+ must be on PATH.
+See [Linux setup](LINUX_SETUP.md) for the desktop audio dependencies and first-run checks.
 The renderer uses the platform-independent upstream TypeScript rather than
-Windows visualization DLLs. Linux system-audio capture and the full desktop
-UI still require testing on the target system.
+Windows visualization DLLs.
 
 ## How it works
 

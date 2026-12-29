@@ -16,7 +16,8 @@ individually filtered. If an application has independent process roots, select
 the relevant one. If the target exits or restarts, capture stops; refresh and
 apply again. Capture never silently switches back to system-wide capture.
 The selection is session-only and System audio remains the startup default.
-Linux capture remains planned.
+Linux supports default playback-output monitoring and selecting a specific playback output.
+See [Linux setup](LINUX_SETUP.md). Application inclusion/exclusion remains Windows-only for now.
 
 The NAudio 3.3 WasapiRecorderBuilder replaces the obsolete
 WasapiLoopbackCapture for both device and application capture. All visualizers

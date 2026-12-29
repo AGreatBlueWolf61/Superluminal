@@ -293,71 +293,101 @@ public partial class MainWindow : Window
         autoHide.IsCheckedChanged += (_, _) => ShowInterface();
         var sensitivityValue = new TextBlock { Text = $"Sensitivity: {_gain.Value:0.0}×" };
         _gain.ValueChanged += (_, _) => sensitivityValue.Text = $"Sensitivity: {_gain.Value:0.0}×";
+        bool linux = OperatingSystem.IsLinux();
+        bool refreshingSources = false;
         var sourceMode = new ComboBox
         {
-            ItemsSource = new[] { "System audio (default output)", "Only selected application", "All audio except selected application" },
+            ItemsSource = linux
+                ? new[] { "System audio (default output)", "Selected playback output" }
+                : new[] { "System audio (default output)", "Only selected application", "All audio except selected application" },
             SelectedIndex = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        var applications = new ComboBox { PlaceholderText = "Select an application", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var refreshApps = new Button { Content = "Refresh applications" };
+        var applications = new ComboBox { PlaceholderText = linux ? "Select a playback output" : "Select an application", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var refreshApps = new Button { Content = linux ? "Refresh outputs" : "Refresh applications" };
         var applyAudio = new Button { Content = "Apply audio source" };
         var sourceHint = new TextBlock
         {
-            Text = "Application filtering includes the selected process and its children. Browser audio is grouped by process tree. Windows 11 required for filtering.",
+            Text = "",
             TextWrapping = TextWrapping.Wrap
         };
         void UpdateAudioControls()
         {
             bool windows = OperatingSystem.IsWindows();
             bool filtering = windows && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
-            sourceMode.IsEnabled = windows && !_switchingAudio;
-            applications.IsEnabled = refreshApps.IsEnabled = filtering && sourceMode.SelectedIndex > 0 && !_switchingAudio;
-            applyAudio.IsEnabled = windows && !_switchingAudio &&
-                (sourceMode.SelectedIndex == 0 || (filtering && applications.SelectedItem is AudioApplication));
-            sourceHint.Text = !windows ? "Audio source capture on Linux is planned." :
+            bool selectable = linux || filtering;
+            sourceMode.IsEnabled = (linux || windows) && !_switchingAudio && !refreshingSources;
+            applications.IsEnabled = refreshApps.IsEnabled = selectable && sourceMode.SelectedIndex > 0 &&
+                !_switchingAudio && !refreshingSources;
+            bool selectionReady = linux ? applications.SelectedItem is LinuxAudioOutput : applications.SelectedItem is AudioApplication;
+            applyAudio.IsEnabled = (linux || windows) && !_switchingAudio && !refreshingSources &&
+                (sourceMode.SelectedIndex == 0 || (selectable && selectionReady));
+            sourceHint.Text = linux
+                ? "Captures a playback monitor via PipeWire/PulseAudio, not the microphone. Reapply after changing outputs. Application filtering is planned."
+                : !windows ? "Audio capture is not supported on this platform." :
                 !filtering ? "Application filtering requires Windows 11 or Windows Server build 20348+." :
                 "Select an application and Apply. Audio sessions are listed first. Filtering covers its process tree, not individual browser tabs.";
         }
-        void RefreshApplications()
+        async Task RefreshSourcesAsync()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (refreshingSources || _switchingAudio) return;
+            refreshingSources = true;
+            UpdateAudioControls();
             string? refreshError = null;
             try
             {
-                var previous = applications.SelectedItem as AudioApplication;
-                var list = WindowsAudioApplications.List();
-                applications.ItemsSource = list;
-                applications.SelectedItem = previous == null ? null : list.FirstOrDefault(a =>
-                    a.ProcessId == previous.ProcessId && a.StartTimeUtc == previous.StartTimeUtc);
-                if (list.Length == 0) refreshError = "No running applications found.";
+                if (OperatingSystem.IsLinux())
+                {
+                    var previous = applications.SelectedItem as LinuxAudioOutput;
+                    var list = await LinuxAudioOutputs.ListAsync();
+                    if (_closed) return;
+                    applications.ItemsSource = list;
+                    applications.SelectedItem = previous == null ? null : list.FirstOrDefault(o => o.SinkName == previous.SinkName);
+                    if (list.Length == 0) refreshError = "No playback outputs found.";
+                }
+                else if (OperatingSystem.IsWindows())
+                {
+                    var previous = applications.SelectedItem as AudioApplication;
+                    var list = WindowsAudioApplications.List();
+                    applications.ItemsSource = list;
+                    applications.SelectedItem = previous == null ? null : list.FirstOrDefault(a =>
+                        a.ProcessId == previous.ProcessId && a.StartTimeUtc == previous.StartTimeUtc);
+                    if (list.Length == 0) refreshError = "No running applications found.";
+                }
             }
             catch (Exception ex)
             {
-                applications.ItemsSource = Array.Empty<AudioApplication>();
+                applications.ItemsSource = Array.Empty<object>();
                 applications.SelectedIndex = -1;
-                refreshError = "Could not refresh applications: " + ex.Message;
+                refreshError = "Could not refresh sources: " + ex.Message;
             }
-            UpdateAudioControls();
-            if (refreshError != null) sourceHint.Text = refreshError;
+            finally
+            {
+                refreshingSources = false;
+                UpdateAudioControls();
+                if (refreshError != null) sourceHint.Text = refreshError;
+            }
         }
-        sourceMode.SelectionChanged += (_, _) =>
+        sourceMode.SelectionChanged += async (_, _) =>
         {
             UpdateAudioControls();
-            if (sourceMode.SelectedIndex > 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
-                RefreshApplications();
+            if (sourceMode.SelectedIndex > 0 && (linux || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)))
+                await RefreshSourcesAsync();
         };
         applications.SelectionChanged += (_, _) => UpdateAudioControls();
-        refreshApps.Click += (_, _) => RefreshApplications();
+        refreshApps.Click += async (_, _) => await RefreshSourcesAsync();
         applyAudio.Click += async (_, _) =>
         {
-            if (_switchingAudio || sourceMode.SelectedIndex < 0) return;
-            var selectedMode = (AudioSourceMode)sourceMode.SelectedIndex;
+            if (_switchingAudio || refreshingSources || sourceMode.SelectedIndex < 0) return;
+            var selectedMode = linux && sourceMode.SelectedIndex == 1
+                ? AudioSourceMode.OutputDevice : (AudioSourceMode)sourceMode.SelectedIndex;
             var selectedApp = applications.SelectedItem as AudioApplication;
-            if (selectedMode != AudioSourceMode.System && selectedApp == null) return;
+            var selectedOutput = applications.SelectedItem as LinuxAudioOutput;
+            if (selectedMode == AudioSourceMode.OutputDevice && selectedOutput == null) return;
+            if ((selectedMode == AudioSourceMode.OnlyApplication || selectedMode == AudioSourceMode.ExcludeApplication) && selectedApp == null) return;
             _switchingAudio = true;
             UpdateAudioControls();
-            try { await StartCaptureAsync(selectedMode, selectedApp); }
+            try { await StartCaptureAsync(selectedMode, selectedApp, selectedOutput); }
             finally { _switchingAudio = false; UpdateAudioControls(); }
         };
         UpdateAudioControls();
@@ -543,9 +573,9 @@ public partial class MainWindow : Window
         };
         Opened += async (_, _) =>
         {
-            if (!OperatingSystem.IsWindows())
+            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             {
-                _status.Text = "System audio capture on Linux is planned.";
+                _status.Text = "System audio capture is not supported on this platform.";
                 return;
             }
             _timer.Start();
@@ -583,22 +613,34 @@ public partial class MainWindow : Window
         catch (Exception ex) { Volatile.Write(ref _error, "Could not close the previous audio source: " + ex.Message); }
     }
 
-    private async Task StartCaptureAsync(AudioSourceMode mode, AudioApplication? application)
+    private async Task StartCaptureAsync(AudioSourceMode mode, AudioApplication? application, LinuxAudioOutput? output = null)
     {
-        if (!OperatingSystem.IsWindows() || _closed) return;
+        if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) || _closed) return;
         StopCapture();
         int generation = _captureGeneration;
         _sourceLabel = mode switch
         {
             AudioSourceMode.OnlyApplication => "Only " + application?.Name,
             AudioSourceMode.ExcludeApplication => "Everything except " + application?.Name,
+            AudioSourceMode.OutputDevice => output?.Description ?? "Selected playback output",
             _ => "System audio (default output)"
         };
         Volatile.Write(ref _error, "Switching audio source...");
         _sourceStatus.Text = "Connecting: " + _sourceLabel;
         try
         {
-            var capture = await WindowsAudioCapture.CreateAsync(mode, application);
+            IAudioCapture capture;
+            if (OperatingSystem.IsWindows())
+                capture = await WindowsAudioCapture.CreateAsync(mode, application);
+            else if (OperatingSystem.IsLinux())
+            {
+                if (mode != AudioSourceMode.System && mode != AudioSourceMode.OutputDevice)
+                    throw new PlatformNotSupportedException("Linux application filtering is not available yet.");
+                var linuxCapture = await LinuxAudioCapture.CreateAsync(mode == AudioSourceMode.OutputDevice ? output : null);
+                capture = linuxCapture;
+                _sourceLabel = linuxCapture.Output.Description;
+            }
+            else throw new PlatformNotSupportedException();
             if (_closed || generation != _captureGeneration) { capture.Dispose(); return; }
             _capture = capture;
             capture.SamplesAvailable += frame => OnSamples(frame, generation);

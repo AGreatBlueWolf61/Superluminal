@@ -8,8 +8,6 @@ using NAudio.CoreAudioApi;
 
 namespace Superluminal.Audio;
 
-public enum AudioSourceMode { System, OnlyApplication, ExcludeApplication }
-
 public sealed record AudioApplication(int ProcessId, DateTime StartTimeUtc, string Name, bool HasAudioSession)
 {
     public override string ToString() => $"{Name} (PID {ProcessId})" + (HasAudioSession ? " — audio session" : "");
